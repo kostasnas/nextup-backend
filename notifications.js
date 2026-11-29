@@ -162,4 +162,52 @@ async function markRead(supabase, userId, notificationId) {
   return { ok: true };
 }
 
-module.exports = { createNotification, syncImportReviewNotification, notifyEpisodeWatchersOfComment, notifyMovieWatchersOfComment, listNotifications, getUnreadCount, markAllRead, markRead };
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_IDS = 200;
+function cleanIds(ids) {
+  if (!Array.isArray(ids)) return [];
+  return [...new Set(ids.filter((x) => typeof x === "string" && UUID_RE.test(x)))].slice(0, MAX_IDS);
+}
+
+/**
+ * Marks several of this user's notifications read at once: tapping a grouped row (e.g. "3 likes on your
+ * comment") reads everything in that group. Scoped to userId so a guessed id can't touch someone else's.
+ * Returns how many were unread before, so the badge can go down by the right amount.
+ */
+async function markManyRead(userId, ids) {
+  const list = cleanIds(ids);
+  if (list.length === 0) return { ok: true, updated: 0 };
+  const { rowCount } = await getPool().query(
+    "update notifications set read = true where user_id = $1 and read = false and id = any($2::uuid[])",
+    [userId, list]
+  );
+  return { ok: true, updated: rowCount || 0 };
+}
+
+/**
+ * "Clear read": deletes the READ notifications among the given ids. Only read ones are deleted, never an
+ * unread one, whatever the client sends.
+ */
+async function clearRead(userId, ids) {
+  const list = cleanIds(ids);
+  if (list.length === 0) return { ok: true, deleted: 0 };
+  const { rowCount } = await getPool().query(
+    "delete from notifications where user_id = $1 and read = true and id = any($2::uuid[])",
+    [userId, list]
+  );
+  return { ok: true, deleted: rowCount || 0 };
+}
+
+/** Read notifications older than 14 days go away by themselves, so the inbox does not fill up. Never throws. */
+async function purgeOldRead(userId) {
+  try {
+    await getPool().query(
+      "delete from notifications where user_id = $1 and read = true and created_at < now() - interval '14 days'",
+      [userId]
+    );
+  } catch (e) {
+    console.error("purgeOldRead failed:", e.message);
+  }
+}
+
+module.exports = { markManyRead, clearRead, purgeOldRead, createNotification, syncImportReviewNotification, notifyEpisodeWatchersOfComment, notifyMovieWatchersOfComment, listNotifications, getUnreadCount, markAllRead, markRead };

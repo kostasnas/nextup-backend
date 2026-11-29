@@ -38,7 +38,7 @@ const { syncAllTraktUsers } = require("./traktSync");
 const { findUserByEmail, findUserByUsername, getSignupRank, getPioneerNumber, getStatsRows, getPool } = require("./db");
 const { buildOverview, buildYear } = require("./statsOverview");
 const { getShowCommunityRating } = require("./showRatings");
-const { createNotification, syncImportReviewNotification, notifyEpisodeWatchersOfComment, notifyMovieWatchersOfComment, listNotifications, getUnreadCount, markAllRead, markRead } = require("./notifications");
+const { createNotification, syncImportReviewNotification, notifyEpisodeWatchersOfComment, notifyMovieWatchersOfComment, listNotifications, getUnreadCount, markAllRead, markRead, markManyRead, clearRead, purgeOldRead } = require("./notifications");
 const { runSmokeTest: runCommsSmokeTest } = require("./commsuni");
 const { pollNotifications: pollCommsNotifications } = require("./commsFeed");
 const { mountComms } = require("./commsBoard");
@@ -932,6 +932,7 @@ app.post("/comments/:id/like", requireAuth, asyncHandler(async (req, res) => {
 }));
 
 app.get("/notifications", requireAuth, asyncHandler(async (req, res) => {
+  purgeOldRead(req.userId); // read ones older than 14 days; fire-and-forget, never blocks the list
   const [items, unreadCount] = await Promise.all([
     listNotifications(req.userId),
     getUnreadCount(req.userId),
@@ -942,6 +943,14 @@ app.get("/notifications", requireAuth, asyncHandler(async (req, res) => {
 app.post("/notifications/mark-all-read", requireAuth, asyncHandler(async (req, res) => {
   const result = await markAllRead(supabase, req.userId);
   res.json(result);
+}));
+
+app.post("/notifications/read-many", requireAuth, asyncHandler(async (req, res) => {
+  res.json(await markManyRead(req.userId, req.body?.ids));
+}));
+
+app.post("/notifications/clear-read", requireAuth, asyncHandler(async (req, res) => {
+  res.json(await clearRead(req.userId, req.body?.ids));
 }));
 
 app.post("/notifications/:id/read", requireAuth, asyncHandler(async (req, res) => {
