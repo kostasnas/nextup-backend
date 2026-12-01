@@ -17,6 +17,7 @@
 //   POST   /live/users/:id/block             same block as in Followers (both ways, follows removed)
 //   GET    /live/notifications               likes and replies on my posts (likes on one post are grouped) + unread count
 //   GET    /live/notifications/unread        { unread, adminOpen }  (small, for the red dot)
+//   GET    /live/users/:id/posts?kind=posts|replies&before   one person's posts or replies (first page also returns counts)
 //   POST   /live/notifications/read          { openId? }  mark one thread (or everything) as read
 //   PUT    /live/me/settings                 { notifications: boolean }
 //   GET    /live/admin/reports?tab=open|hidden|done   admin only: reported posts with the reasons
@@ -492,6 +493,44 @@ function mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser })
     await getPool().query("update live_reports set resolved_at = now() where post_id = $1 and resolved_at is null", [req.params.id]);
     await getPool().query("update live_posts set hidden = false where id = $1", [req.params.id]);
     res.json({ ok: true });
+  }));
+
+  // ── Someone's posts and replies (my own for "My posts", another person's for their profile) ──
+  // A reply is listed only while the post it answers is visible to the viewer, so every row opens a thread that exists.
+  app.get("/live/users/:id/posts", gate, asyncHandler(async (req, res) => {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return fail(res, 404, "Profile not found");
+    const pool = getPool();
+    const admin = isAdmin(req.userEmail);
+    const target = req.params.id.toLowerCase();
+    const kind = req.query.kind === "replies" ? "replies" : "posts";
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || PAGE, 1), 50);
+    const before = POST_ID_RE.test(String(req.query.before || "")) ? String(req.query.before) : null;
+    const parentOk = `exists (select 1 from live_posts q where q.id = p.parent_id and not q.hidden
+      and not exists (select 1 from user_blocks b where (b.blocker_id = $1 and b.blocked_id = q.user_id) or (b.blocker_id = q.user_id and b.blocked_id = $1)))`;
+    const base = `p.user_id = $2 and not p.hidden and ${NOT_BLOCKED} and (p.parent_id is null or ${parentOk})`;
+    const args = [req.userId, target, limit];
+    let where = `${base} and ${kind === "replies" ? "p.parent_id is not null" : "p.parent_id is null"}`;
+    if (before) { args.push(before); where += ` and p.id < $${args.length}`; }
+    const { rows } = await pool.query(
+      `select ${POST_COLS}, (select q.body from live_posts q where q.id = p.parent_id) as parent_body,
+              (select q.user_id from live_posts q where q.id = p.parent_id) as parent_user
+         from live_posts p where ${where} order by p.id desc limit $3`, args);
+    const posts = await shape(rows, req.userId, admin);
+    if (kind === "replies") {
+      const who = await authors(rows.map((r) => r.parent_user).filter(Boolean));
+      posts.forEach((p, i) => {
+        const a = who.get(rows[i].parent_user);
+        p.replyTo = { id: String(rows[i].parent_id), name: a?.name || "Someone", username: a?.username || null, snippet: snippet(rows[i].parent_body, 80) };
+      });
+    }
+    const out = { posts, hasMore: rows.length === limit };
+    if (!before) {
+      const c = (await pool.query(
+        `select count(*) filter (where p.parent_id is null)::int as posts, count(*) filter (where p.parent_id is not null)::int as replies
+           from live_posts p where ${base}`, [req.userId, target])).rows[0];
+      out.counts = { posts: c.posts, replies: c.replies };
+    }
+    res.json(out);
   }));
 
   app.post("/live/users/:id/block", gate, asyncHandler(async (req, res) => {
