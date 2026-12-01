@@ -15,8 +15,14 @@
 //   PUT    /live/posts/:id/like   (DELETE = unlike)
 //   POST   /live/posts/:id/report            { reason? }  one report per person; 3 different reporters hide the post
 //   POST   /live/users/:id/block             same block as in Followers (both ways, follows removed)
+//   GET    /live/notifications               likes and replies on my posts (likes on one post are grouped) + unread count
+//   GET    /live/notifications/unread        { unread, adminOpen }  (small, for the red dot)
+//   POST   /live/notifications/read          { openId? }  mark one thread (or everything) as read
+//   PUT    /live/me/settings                 { notifications: boolean }
+//   GET    /live/admin/reports?tab=open|hidden|done   admin only: reported posts with the reasons
+//   POST   /live/admin/posts/:id/keep        admin only: close the reports and show the post again
 //
-// Limits: 10 posts a day and 3 an hour; replies 30 a day and 10 an hour. Every post and reply is checked by
+// Limits: posts 5 per 30 minutes and 10 a day; replies 10 an hour and 30 a day (admins are exempt). Every post and reply is checked by
 // liveModeration.js before it is stored; a post that cannot be checked is not published.
 // Tables are created on first use, so there is no manual migration step.
 const { getPool } = require("./db");
@@ -31,6 +37,8 @@ const POST_BURST = 5, POST_BURST_MIN = 30, POST_DAY = 10, REPLY_BURST = 10, REPL
 const HIDE_AT_REPORTS = 3;
 const PAGE = 20;
 const MAX_REPLIES = 200;
+const REPORT_REASONS = ["spam", "harassment", "hateful", "spoiler", "other"];
+const LIKE_PUSH_GAP_MIN = 10; // at most one push per post for likes in this window; replies always push
 
 let ready = null;
 function ensureTables() {
@@ -67,6 +75,27 @@ function ensureTables() {
         created_at timestamptz not null default now(),
         primary key (post_id, reporter_id)
       );
+      alter table live_reports add column if not exists resolved_at timestamptz;
+      create table if not exists live_notifications (
+        id bigserial primary key,
+        user_id uuid not null,
+        kind text not null,
+        post_id bigint not null references live_posts(id) on delete cascade,
+        open_id bigint not null,
+        reply_id bigint references live_posts(id) on delete cascade,
+        actor_id uuid not null,
+        pushed boolean not null default false,
+        read_at timestamptz,
+        created_at timestamptz not null default now()
+      );
+      create index if not exists live_notif_user_idx on live_notifications (user_id, id desc);
+      create unique index if not exists live_notif_like_uniq on live_notifications (post_id, actor_id) where kind = 'like';
+      create table if not exists live_settings (
+        user_id uuid primary key,
+        notifications boolean not null default true
+      );
+      alter table live_notifications enable row level security;
+      alter table live_settings enable row level security;
       alter table live_posts enable row level security;
       alter table live_likes enable row level security;
       alter table live_reports enable row level security;
@@ -109,7 +138,7 @@ const POST_COLS = `p.id, p.user_id, p.parent_id, p.body, p.spoiler, p.title_kind
   (select count(*) from live_likes l where l.post_id = p.id)::int as likes,
   exists(select 1 from live_likes l where l.post_id = p.id and l.user_id = $1) as liked,
   (select count(*) from live_posts r where r.parent_id = p.id and not r.hidden)::int as replies,
-  (select count(*) from live_reports rp where rp.post_id = p.id)::int as reports`;
+  (select count(*) from live_reports rp where rp.post_id = p.id and rp.resolved_at is null)::int as reports`;
 const NOT_BLOCKED = `not exists (select 1 from user_blocks b where (b.blocker_id = $1 and b.blocked_id = p.user_id) or (b.blocker_id = p.user_id and b.blocked_id = $1))`;
 
 async function shape(rows, viewerId, admin) {
@@ -137,7 +166,76 @@ async function postsLeftToday(userId) {
   return Math.max(0, POST_DAY - rows[0].n);
 }
 
-function mountLive(app, { requireAuth, asyncHandler }) {
+const snippet = (s, n = 70) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+
+// Push and in-app notifications must never break the action that caused them, so callers use these fire-and-forget.
+async function pushTo(push, supabase, userId, payload) {
+  if (!push || !supabase) return;
+  await push(supabase, userId, payload);
+}
+
+async function adminIds() {
+  const { rows } = await getPool().query("select id from auth.users where lower(email) = any($1::text[])", [emailList(process.env.LIVE_ADMINS || "knasiovas@gmail.com")]);
+  return rows.map((r) => r.id);
+}
+
+// One row per event. A like or reply on someone's post: skipped for yourself, when they switched Live notifications off
+// and between people who blocked each other. Replies always push; likes push at most once per post per 10 minutes.
+async function notifyPostOwner({ supabase, push }, { kind, actorId, postId, ownerId, openId, replyId }) {
+  if (!ownerId || ownerId === actorId) return;
+  const pool = getPool();
+  const off = await pool.query("select 1 from live_settings where user_id = $1 and not notifications", [ownerId]);
+  if (off.rows.length) return;
+  const blocked = await pool.query("select 1 from user_blocks where (blocker_id = $1 and blocked_id = $2) or (blocker_id = $2 and blocked_id = $1) limit 1", [ownerId, actorId]);
+  if (blocked.rows.length) return;
+  const ins = await pool.query(
+    `insert into live_notifications (user_id, kind, post_id, open_id, reply_id, actor_id) values ($1,$2,$3,$4,$5,$6)
+     on conflict do nothing returning id`, [ownerId, kind, postId, openId, replyId || null, actorId]);
+  if (!ins.rows.length) return;
+  let send = true;
+  if (kind === "like") {
+    const recent = await pool.query(
+      "select 1 from live_notifications where user_id = $1 and kind = 'like' and post_id = $2 and pushed and created_at > now() - make_interval(mins => $3) limit 1",
+      [ownerId, postId, LIKE_PUSH_GAP_MIN]);
+    send = !recent.rows.length;
+  }
+  if (!send) return;
+  const who = (await authors([actorId])).get(actorId);
+  const target = (await pool.query("select body, parent_id from live_posts where id = $1", [postId])).rows[0];
+  if (!target) return;
+  let title;
+  if (kind === "reply") title = `${who?.name || "Someone"} replied to your post`;
+  else {
+    const n = (await pool.query("select count(*)::int as n from live_notifications where user_id = $1 and kind = 'like' and post_id = $2 and read_at is null", [ownerId, postId])).rows[0].n;
+    const thing = target.parent_id ? "reply" : "post";
+    title = n > 1 ? `${n} people liked your ${thing}` : `${who?.name || "Someone"} liked your ${thing}`;
+  }
+  await pool.query("update live_notifications set pushed = true where id = $1", [ins.rows[0].id]);
+  await pushTo(push, supabase, ownerId, { title, body: `“${snippet(target.body)}”`, data: { type: "live_post", postId: String(openId) } });
+}
+
+const REASON_LABEL = { spam: "Spam", harassment: "Insult or harassment", hateful: "Hateful or sexual content", spoiler: "Unmarked spoiler", other: "Other" };
+async function notifyAdmins({ supabase, push }, title, body) {
+  for (const id of await adminIds()) await pushTo(push, supabase, id, { title, body, data: { type: "live_reports" } });
+}
+
+// The same list feeds the screen and the unread count: likes on one post become one line, every reply is its own line.
+const NOTIF_GROUPS = `
+  select n.kind, n.open_id, n.post_id,
+         case when n.kind = 'reply' then n.id else 0 end as one,
+         max(n.id) as last_id, max(n.created_at) as created_at, count(*)::int as cnt,
+         bool_or(n.read_at is null) as unread,
+         (array_agg(n.actor_id order by n.id desc))[1:2] as actors,
+         (array_agg(n.reply_id order by n.id desc))[1] as reply_id
+    from live_notifications n
+    join live_posts p on p.id = n.post_id and not p.hidden
+   where n.user_id = $1
+     and not exists (select 1 from user_blocks b where (b.blocker_id = $1 and b.blocked_id = n.actor_id) or (b.blocker_id = n.actor_id and b.blocked_id = $1))
+   group by n.kind, n.open_id, n.post_id, case when n.kind = 'reply' then n.id else 0 end`;
+
+function mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser }) {
+  const ctx = { supabase, push: sendPushToUser };
+  const adminOnly = (req, res, next) => (isAdmin(req.userEmail) ? next() : fail(res, 403, "Not allowed."));
   const gate = [requireAuth, (req, res, next) => {
     if (!isAllowed(req.userEmail)) return fail(res, 403, "Not available yet.", "live_closed");
     next();
@@ -154,7 +252,16 @@ function mountLive(app, { requireAuth, asyncHandler }) {
       noticeAccepted: await store.hasNoticeAck(req.userId, NOTICE_VERSION),
       postsLeftToday: await postsLeftToday(req.userId),
       maxLength: MAX_LEN,
+      notificationsOn: !(await getPool().query("select 1 from live_settings where user_id = $1 and not notifications", [req.userId])).rows.length,
     });
+  }));
+
+  app.put("/live/me/settings", gate, asyncHandler(async (req, res) => {
+    if (typeof req.body?.notifications !== "boolean") return fail(res, 400, "notifications must be true or false.");
+    await getPool().query(
+      "insert into live_settings (user_id, notifications) values ($1,$2) on conflict (user_id) do update set notifications = excluded.notifications",
+      [req.userId, req.body.notifications]);
+    res.json({ notificationsOn: req.body.notifications });
   }));
 
   app.put("/live/me/notice", gate, asyncHandler(async (req, res) => {
@@ -253,6 +360,11 @@ function mountLive(app, { requireAuth, asyncHandler }) {
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
       [req.userId, parentId, mod.text, !isReply && req.body?.spoiler === true, title?.kind || null, title?.tmdbId || null, title?.name || null,
         title?.posterPath || null, pinned, mod.language]);
+    if (isReply) {
+      const owner = (await pool.query("select user_id from live_posts where id = $1", [parentId])).rows[0]?.user_id;
+      notifyPostOwner(ctx, { kind: "reply", actorId: req.userId, postId: parentId, ownerId: owner, openId: parentId, replyId: ins.rows[0].id })
+        .catch((e) => console.error("Live reply notification failed:", e.message));
+    }
     const row = await pool.query(`select ${POST_COLS} from live_posts p where p.id = $2`, [req.userId, ins.rows[0].id]);
     res.status(201).json({ post: (await shape(row.rows, req.userId, isAdmin(req.userEmail)))[0], postsLeftToday: await postsLeftToday(req.userId) });
   }));
@@ -268,9 +380,13 @@ function mountLive(app, { requireAuth, asyncHandler }) {
 
   app.put("/live/posts/:id/like", gate, asyncHandler(async (req, res) => {
     if (!POST_ID_RE.test(req.params.id)) return fail(res, 404, "Post not found");
-    const ok = await getPool().query(`select 1 from live_posts p where p.id = $2 and not p.hidden and ${NOT_BLOCKED}`, [req.userId, req.params.id]);
+    const ok = await getPool().query(`select p.user_id, p.parent_id from live_posts p where p.id = $2 and not p.hidden and ${NOT_BLOCKED}`, [req.userId, req.params.id]);
     if (!ok.rows.length) return fail(res, 404, "Post not found");
-    await getPool().query("insert into live_likes (post_id, user_id) values ($1,$2) on conflict do nothing", [req.params.id, req.userId]);
+    const liked = await getPool().query("insert into live_likes (post_id, user_id) values ($1,$2) on conflict do nothing returning post_id", [req.params.id, req.userId]);
+    if (liked.rows.length) {
+      notifyPostOwner(ctx, { kind: "like", actorId: req.userId, postId: req.params.id, ownerId: ok.rows[0].user_id, openId: ok.rows[0].parent_id || req.params.id })
+        .catch((e) => console.error("Live like notification failed:", e.message));
+    }
     res.json({ liked: true });
   }));
   app.delete("/live/posts/:id/like", gate, asyncHandler(async (req, res) => {
@@ -285,16 +401,97 @@ function mountLive(app, { requireAuth, asyncHandler }) {
     const p = await pool.query("select user_id from live_posts where id = $1", [req.params.id]);
     if (!p.rows.length) return fail(res, 404, "Post not found");
     if (p.rows[0].user_id === req.userId) return fail(res, 400, "You can't report your own post.");
-    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 300) : null;
-    await pool.query("insert into live_reports (post_id, reporter_id, reason) values ($1,$2,$3) on conflict do nothing", [req.params.id, req.userId, reason]);
-    const n = (await pool.query("select count(*)::int as n from live_reports where post_id = $1", [req.params.id])).rows[0].n;
+    const raw = typeof req.body?.reason === "string" ? req.body.reason.trim().toLowerCase() : "";
+    const reason = REPORT_REASONS.includes(raw) ? raw : "other";
+    const ins = await pool.query("insert into live_reports (post_id, reporter_id, reason) values ($1,$2,$3) on conflict do nothing returning post_id", [req.params.id, req.userId, reason]);
+    if (!ins.rows.length) return res.json({ reported: true, already: true });
+    const n = (await pool.query("select count(*)::int as n from live_reports where post_id = $1 and resolved_at is null", [req.params.id])).rows[0].n;
+    const text = (await pool.query("select body from live_posts where id = $1", [req.params.id])).rows[0]?.body;
+    const line = `“${snippet(text, 60)}” (${REASON_LABEL[reason]})`;
     if (n >= HIDE_AT_REPORTS) {
-      await pool.query("update live_posts set hidden = true where id = $1", [req.params.id]);
+      const was = await pool.query("update live_posts set hidden = true where id = $1 and not hidden returning id", [req.params.id]);
       console.warn(`Live post ${req.params.id} hidden after ${n} reports`);
+      if (was.rows.length) notifyAdmins(ctx, "Live post hidden (3 reports)", line).catch((e) => console.error("Admin push failed:", e.message));
     } else {
       console.warn(`Live post ${req.params.id} reported (${n})`);
+      if (n === 1) notifyAdmins(ctx, "New Live report", line).catch((e) => console.error("Admin push failed:", e.message));
     }
     res.json({ reported: true });
+  }));
+
+  // ── Notifications ──
+  app.get("/live/notifications", gate, asyncHandler(async (req, res) => {
+    const pool = getPool();
+    const { rows } = await pool.query(`${NOTIF_GROUPS} order by max(n.id) desc limit 50`, [req.userId]);
+    const who = await authors(rows.flatMap((r) => r.actors));
+    const bodies = new Map((await pool.query("select id, body, parent_id from live_posts where id = any($1::bigint[])", [rows.map((r) => r.post_id)])).rows.map((r) => [String(r.id), r]));
+    const items = rows.map((r) => {
+      const t = bodies.get(String(r.post_id));
+      return {
+        id: `${r.kind}-${r.post_id}-${r.one}`,
+        kind: r.kind,
+        targetIsReply: !!t?.parent_id,
+        count: r.cnt,
+        actors: r.actors.map((a) => who.get(a)?.name || "Someone"),
+        actorAvatars: r.actors.map((a) => who.get(a)?.avatarUrl || null),
+        openId: String(r.open_id),
+        snippet: snippet(t?.body),
+        createdAt: r.created_at,
+        unread: r.unread,
+      };
+    });
+    res.json({ items, unread: items.filter((i) => i.unread).length });
+  }));
+
+  app.get("/live/notifications/unread", gate, asyncHandler(async (req, res) => {
+    const pool = getPool();
+    const n = (await pool.query(`select count(*)::int as n from (${NOTIF_GROUPS} having bool_or(n.read_at is null)) g`, [req.userId])).rows[0].n;
+    const out = { unread: n };
+    if (isAdmin(req.userEmail)) {
+      out.adminOpen = (await pool.query(
+        "select count(distinct r.post_id)::int as n from live_reports r where r.resolved_at is null")).rows[0].n;
+    }
+    res.json(out);
+  }));
+
+  app.post("/live/notifications/read", gate, asyncHandler(async (req, res) => {
+    const openId = POST_ID_RE.test(String(req.body?.openId || "")) ? String(req.body.openId) : null;
+    if (openId) await getPool().query("update live_notifications set read_at = now() where user_id = $1 and open_id = $2 and read_at is null", [req.userId, openId]);
+    else await getPool().query("update live_notifications set read_at = now() where user_id = $1 and read_at is null", [req.userId]);
+    res.json({ ok: true });
+  }));
+
+  // ── Admin: reported posts ──
+  app.get("/live/admin/reports", gate, adminOnly, asyncHandler(async (req, res) => {
+    const pool = getPool();
+    const tab = ["open", "hidden", "done"].includes(req.query.tab) ? req.query.tab : "open";
+    const unresolved = "exists (select 1 from live_reports r where r.post_id = p.id and r.resolved_at is null)";
+    const where = tab === "open" ? `not p.hidden and ${unresolved}`
+      : tab === "hidden" ? `p.hidden and ${unresolved}`
+      : `not ${unresolved} and exists (select 1 from live_reports r where r.post_id = p.id)`;
+    const ids = await pool.query(
+      `select p.id from live_posts p where ${where}
+        order by (select max(coalesce(r.resolved_at, r.created_at)) from live_reports r where r.post_id = p.id) desc limit 50`);
+    if (!ids.rows.length) return res.json({ items: [] });
+    const list = ids.rows.map((r) => r.id);
+    const posts = await pool.query(`select ${POST_COLS} from live_posts p where p.id = any($2::bigint[])`, [req.userId, list]);
+    const shaped = new Map((await shape(posts.rows, req.userId, true)).map((p) => [p.id, p]));
+    const rs = await pool.query(
+      `select post_id, reason, count(*)::int as n from live_reports where post_id = any($1::bigint[]) and (resolved_at is null) = $2 group by post_id, reason`,
+      [list, tab !== "done"]);
+    const reasons = new Map();
+    for (const r of rs.rows) { const m = reasons.get(String(r.post_id)) || {}; m[r.reason || "other"] = r.n; reasons.set(String(r.post_id), m); }
+    res.json({ items: list.map((id) => {
+      const rsn = reasons.get(String(id)) || {};
+      return { post: shaped.get(String(id)), reasons: rsn, reportCount: Object.values(rsn).reduce((a, b) => a + b, 0), hidden: tab === "hidden" };
+    }).filter((i) => i.post) });
+  }));
+
+  app.post("/live/admin/posts/:id/keep", gate, adminOnly, asyncHandler(async (req, res) => {
+    if (!POST_ID_RE.test(req.params.id)) return fail(res, 404, "Post not found");
+    await getPool().query("update live_reports set resolved_at = now() where post_id = $1 and resolved_at is null", [req.params.id]);
+    await getPool().query("update live_posts set hidden = false where id = $1", [req.params.id]);
+    res.json({ ok: true });
   }));
 
   app.post("/live/users/:id/block", gate, asyncHandler(async (req, res) => {
@@ -310,6 +507,8 @@ async function deleteUserLiveData(userId) {
   await pool.query("delete from live_posts where user_id = $1", [userId]); // replies and likes on them cascade
   await pool.query("delete from live_likes where user_id = $1", [userId]);
   await pool.query("delete from live_reports where reporter_id = $1", [userId]);
+  await pool.query("delete from live_notifications where user_id = $1 or actor_id = $1", [userId]);
+  await pool.query("delete from live_settings where user_id = $1", [userId]);
 }
 
 // "Export my data": what this account wrote and did in Live. Other people's posts are never included; a like or a report

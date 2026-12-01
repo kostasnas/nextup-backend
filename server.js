@@ -3170,7 +3170,7 @@ require("./lists").mountLists(app, { supabase, requireAuth, asyncHandler });
 require("./topMovies").mountTopMovies(app, { requireAuth, asyncHandler });
 require("./communitySuggest").mountCommunitySuggest(app, { requireAuth, asyncHandler });
 // Live feed: closed test for the e-mails in LIVE_TESTERS until LIVE_OPEN=true (see live.js). Tables are created on first use.
-require("./live").mountLive(app, { requireAuth, asyncHandler });
+require("./live").mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser: (...args) => sendPushToUser(...args) }); // sendPushToUser is required further down this file
 // Soundtrack songs of a title + the ones a person saved (needs migrations/user_saved_tracks.sql for saving).
 require("./soundtracks").mountSoundtracks(app, { requireAuth, asyncHandler });
 
