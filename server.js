@@ -36,7 +36,7 @@ const { getEmotionCountsForShow } = require("./episodeEmotions");
 const { createConnectUrl, handleCallback, disconnectTrakt, getTraktStatus } = require("./traktAuth");
 const { syncAllTraktUsers } = require("./traktSync");
 const { findUserByEmail, findUserByUsername, getSignupRank, getPioneerNumber, getStatsRows, getPool } = require("./db");
-const { buildOverview, buildYear } = require("./statsOverview");
+const { buildOverview, buildYear, buildMonth } = require("./statsOverview");
 const { getShowCommunityRating } = require("./showRatings");
 const { createNotification, syncImportReviewNotification, notifyEpisodeWatchersOfComment, notifyMovieWatchersOfComment, listNotifications, getUnreadCount, markAllRead, markRead, markManyRead, clearRead, purgeOldRead } = require("./notifications");
 const { runSmokeTest: runCommsSmokeTest } = require("./commsuni");
@@ -672,6 +672,16 @@ app.get("/stats/year", requireAuth, asyncHandler(async (req, res) => {
   const year = req.query.year === undefined ? nowYear : Number.parseInt(req.query.year, 10);
   if (!Number.isInteger(year) || year < 2000 || year > nowYear) return res.status(400).json({ error: "Invalid year" });
   res.json(buildYear(await getStatsRows(req.userId), year));
+}));
+
+// "My month" share card: totals for one calendar month (default: this month).
+app.get("/stats/month", requireAuth, asyncHandler(async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const now = new Date();
+  const year = req.query.year === undefined ? now.getUTCFullYear() : Number.parseInt(req.query.year, 10);
+  const month = req.query.month === undefined ? now.getUTCMonth() + 1 : Number.parseInt(req.query.month, 10);
+  if (!Number.isInteger(year) || year < 2000 || year > now.getUTCFullYear() || !Number.isInteger(month) || month < 1 || month > 12) return res.status(400).json({ error: "Invalid month" });
+  res.json(buildMonth(await getStatsRows(req.userId), year, month));
 }));
 
 // "Surprise Me" — picks one random title off the person's own watchlist

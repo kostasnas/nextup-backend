@@ -186,4 +186,41 @@ function buildYear({ eps, movies, firstImport }, year, now = new Date()) {
   };
 }
 
-module.exports = { buildOverview, buildYear, isDated };
+// "My month" share card: totals for one calendar month (UTC), top shows by time watched.
+const MONTH_TOP = 9;
+function buildMonth({ eps, movies, firstImport }, year, month) {
+  const inMonth = (d) => d && !Number.isNaN(d.getTime()) && d.getUTCFullYear() === year && d.getUTCMonth() === month - 1;
+  const dated = eps.filter((r) => isDated(r, firstImport)).map((r) => ({ t: new Date(r.watched_at), r })).filter((x) => inMonth(x.t));
+  const importFrom = firstImport ? new Date(firstImport).getTime() - 3600000 : null;
+  const importTo = firstImport ? new Date(firstImport).getTime() + DAY : null;
+  const monthMovies = movies.filter((m) => {
+    if (!m.watched_at) return false;
+    const t = new Date(m.watched_at);
+    if (!inMonth(t)) return false;
+    if (importFrom !== null && t.getTime() >= importFrom && t.getTime() <= importTo) return false;
+    return true;
+  });
+  const minutes = dated.reduce((n, x) => n + Number(x.r.rt), 0) + monthMovies.reduce((n, m) => n + Number(m.runtime || 0), 0);
+  const byShow = new Map();
+  for (const { t, r } of dated) {
+    const s = byShow.get(r.show_id) || { title: r.title, tmdbId: r.tmdb_id, posterPath: r.poster_path, genres: r.genres, episodes: 0, minutes: 0, last: 0 };
+    s.episodes += 1; s.minutes += Number(r.rt); s.last = Math.max(s.last, t.getTime());
+    byShow.set(r.show_id, s);
+  }
+  const ranked = [...byShow.values()].sort((a, b) => b.minutes - a.minutes || b.episodes - a.episodes || b.last - a.last);
+  const gc = new Map();
+  for (const s of ranked) for (const g of s.genres || []) gc.set(g, (gc.get(g) || 0) + 1);
+  return {
+    year, month,
+    episodes: dated.length,
+    shows: byShow.size,
+    movies: monthMovies.length,
+    totalMinutes: Math.round(minutes),
+    topShows: ranked.slice(0, MONTH_TOP).map((s) => ({ title: s.title, tmdbId: s.tmdbId, posterPath: s.posterPath, episodes: s.episodes, hours: Math.round(s.minutes / 6) / 10 })),
+    mostWatched: ranked[0]?.title || null,
+    topGenre: [...gc.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null,
+    eligible: dated.length + monthMovies.length >= 1,
+  };
+}
+
+module.exports = { buildOverview, buildYear, buildMonth, isDated };

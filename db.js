@@ -79,7 +79,7 @@ async function getPioneerNumber(userId) {
 // import day, not the day it was watched.
 async function getStatsRows(userId) {
   const pool = getPool();
-  const epSql = (cols) => `select we.watched_at, we.source, e.show_id, s.title, s.poster_path, s.network, ${cols}
+  const epSql = (cols) => `select we.watched_at, we.source, e.show_id, s.tmdb_id, s.title, s.poster_path, s.network, ${cols}
               coalesce(s.avg_episode_runtime, 42) as rt
          from watched_episodes we
          join episodes e on e.id = we.episode_id
