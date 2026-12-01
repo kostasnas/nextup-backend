@@ -25,7 +25,9 @@ const { moderateLive, MAX_LEN } = require("./liveModeration");
 const { block } = require("./follows");
 
 const NOTICE_VERSION = "live-1";
-const POST_HOUR = 3, POST_DAY = 10, REPLY_HOUR = 10, REPLY_DAY = 30;
+// Rolling limits per person: a short window (minutes) and a 24 hour total. Posts: 5 per 30 minutes, 10 per day.
+// Replies: 10 per hour, 30 per day. The admin accounts (LIVE_ADMINS) are not limited, so they can test freely.
+const POST_BURST = 5, POST_BURST_MIN = 30, POST_DAY = 10, REPLY_BURST = 10, REPLY_BURST_MIN = 60, REPLY_DAY = 30;
 const HIDE_AT_REPORTS = 3;
 const PAGE = 20;
 const MAX_REPLIES = 200;
@@ -206,14 +208,26 @@ function mountLive(app, { requireAuth, asyncHandler }) {
       parentId = parent.rows[0].id;
     }
 
-    // Limits are counted in the database so they survive restarts.
-    const counts = await pool.query(
-      `select count(*) filter (where created_at > now() - interval '1 hour')::int as h, count(*)::int as d
-         from live_posts where user_id = $1 and created_at > now() - interval '1 day' and (parent_id is not null) = $2`,
-      [req.userId, isReply]);
-    const [maxH, maxD] = isReply ? [REPLY_HOUR, REPLY_DAY] : [POST_HOUR, POST_DAY];
-    if (counts.rows[0].h >= maxH || counts.rows[0].d >= maxD) {
-      return fail(res, 429, "You're posting a lot. Try again a bit later.", "slow_down", { postsLeftToday: await postsLeftToday(req.userId) });
+    // Limits are counted in the database so they survive restarts. A person who hits one is told how long to wait.
+    if (!isAdmin(req.userEmail)) {
+      const [maxB, burstMin, maxD] = isReply ? [REPLY_BURST, REPLY_BURST_MIN, REPLY_DAY] : [POST_BURST, POST_BURST_MIN, POST_DAY];
+      const counts = await pool.query(
+        `select count(*) filter (where created_at > now() - make_interval(mins => $3))::int as b,
+                count(*)::int as d,
+                min(created_at) filter (where created_at > now() - make_interval(mins => $3)) as oldest_b,
+                min(created_at) as oldest_d
+           from live_posts where user_id = $1 and created_at > now() - interval '1 day' and (parent_id is not null) = $2`,
+        [req.userId, isReply, burstMin]
+      );
+      const c = counts.rows[0];
+      const hitBurst = c.b >= maxB, hitDay = c.d >= maxD;
+      if (hitBurst || hitDay) {
+        const waits = [];
+        if (hitBurst) waits.push(new Date(c.oldest_b).getTime() + burstMin * 60000 - Date.now());
+        if (hitDay) waits.push(new Date(c.oldest_d).getTime() + 24 * 3600000 - Date.now());
+        const retryAfterMinutes = Math.max(1, Math.ceil(Math.max(...waits) / 60000));
+        return fail(res, 429, "You're posting a lot. Try again a bit later.", "slow_down", { retryAfterMinutes, postsLeftToday: await postsLeftToday(req.userId) });
+      }
     }
 
     const text = typeof req.body?.body === "string" ? req.body.body.trim() : "";
