@@ -3169,6 +3169,8 @@ require("./lists").mountLists(app, { supabase, requireAuth, asyncHandler });
 // My Top 10 movies per year (needs migrations/top_movies.sql).
 require("./topMovies").mountTopMovies(app, { requireAuth, asyncHandler });
 require("./communitySuggest").mountCommunitySuggest(app, { requireAuth, asyncHandler });
+// Live feed: closed test for the e-mails in LIVE_TESTERS until LIVE_OPEN=true (see live.js). Tables are created on first use.
+require("./live").mountLive(app, { requireAuth, asyncHandler });
 // Soundtrack songs of a title + the ones a person saved (needs migrations/user_saved_tracks.sql for saving).
 require("./soundtracks").mountSoundtracks(app, { requireAuth, asyncHandler });
 
@@ -3188,6 +3190,9 @@ app.delete("/account", requireAuth, asyncHandler(async (req, res) => {
   await supabase.from("push_tokens").delete().eq("user_id", userId);
   await supabase.from("user_title_notes").delete().eq("user_id", userId);
   await supabase.from("friend_connections").delete().or(`requester_id.eq.${userId},recipient_id.eq.${userId}`);
+  // Live posts, replies, likes and reports by this account. Not best-effort: if it fails the deletion fails and can be
+  // retried, so public posts never outlive the account.
+  await require("./live").deleteUserLiveData(userId);
 
   // Best-effort — import history and the avatar file aren't core
   // personal-identity data once disconnected from the account, so a
