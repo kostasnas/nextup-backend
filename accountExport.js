@@ -206,6 +206,10 @@ async function buildAccountExport(supabase, userId, email) {
       .then((rows) => rows.map(({ id, ...r }) => r))
   );
 
+  // Live feed (own posts and replies, likes given, reports made). Loaded here, not at the top, so this file still
+  // works on its own when the Live module cannot start.
+  const live = await section("live", () => require("./live").exportUserLiveData(userId), { posts: [], likes_given: [], reports_made: [] });
+
   return {
     format: "scenera-export",
     format_version: 2,
@@ -217,6 +221,7 @@ async function buildAccountExport(supabase, userId, email) {
       watched_episodes: watchedEpisodes.length,
       movies: movies.length,
       comments: comments.length,
+      live_posts: live.posts.length,
     },
     watchlist,
     watched_episodes: watchedEpisodes,
@@ -230,6 +235,9 @@ async function buildAccountExport(supabase, userId, email) {
     feature_requests: featureRequests,
     notifications,
     title_notes: titleNotes,
+    live_posts: live.posts,
+    live_likes_given: live.likes_given,
+    live_reports_made: live.reports_made,
     import_history: importHistory,
     ...(notes.length ? { notes } : {}),
   };
@@ -259,6 +267,7 @@ function toCsv(rows) {
 const CSV_SECTIONS = [
   "watchlist", "watched_episodes", "episode_rewatches", "movies", "comments", "comment_likes",
   "favorite_characters", "title_notes", "friends", "messages_sent", "feature_requests", "notifications", "import_history",
+  "live_posts", "live_likes_given", "live_reports_made",
 ];
 
 function buildExportZip(payload) {

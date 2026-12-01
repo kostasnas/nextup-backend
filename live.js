@@ -298,4 +298,34 @@ async function deleteUserLiveData(userId) {
   await pool.query("delete from live_reports where reporter_id = $1", [userId]);
 }
 
-module.exports = { mountLive, deleteUserLiveData, isAllowed };
+// "Export my data": what this account wrote and did in Live. Other people's posts are never included; a like or a report
+// is exported as the post id and the time only.
+async function exportUserLiveData(userId) {
+  await ensureTables();
+  const pool = getPool();
+  const posts = await pool.query(
+    `select id, parent_id, body, spoiler, title_kind, title_tmdb_id, title_name, hidden, language, created_at
+       from live_posts where user_id = $1 order by id`,
+    [userId]
+  );
+  const likes = await pool.query("select post_id, created_at from live_likes where user_id = $1 order by created_at", [userId]);
+  const reports = await pool.query("select post_id, reason, created_at from live_reports where reporter_id = $1 order by created_at", [userId]);
+  return {
+    posts: posts.rows.map((r) => ({
+      id: r.id,
+      reply_to_post_id: r.parent_id,
+      text: r.body,
+      spoiler: r.spoiler,
+      title_type: r.title_kind,
+      title_tmdb_id: r.title_tmdb_id,
+      title: r.title_name,
+      hidden_by_reports: r.hidden,
+      language: r.language,
+      posted_at: r.created_at,
+    })),
+    likes_given: likes.rows.map((r) => ({ post_id: r.post_id, liked_at: r.created_at })),
+    reports_made: reports.rows.map((r) => ({ post_id: r.post_id, reason: r.reason, reported_at: r.created_at })),
+  };
+}
+
+module.exports = { mountLive, deleteUserLiveData, exportUserLiveData, isAllowed };
