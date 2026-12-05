@@ -24,6 +24,8 @@ const ALLOWED_PATHS = [
   /^\/tv\/\d+\/(recommendations|similar)$/,
   /^\/tv\/\d+\/season\/\d+$/,
   /^\/tv\/\d+\/season\/\d+\/episode\/\d+\/credits$/,
+  /^\/tv\/\d+\/aggregate_credits$/, // full cast of a series, every season (cast screen)
+  /^\/credit\/[0-9a-f]{10,32}$/, // one cast credit: the episodes a person appears in
   /^\/collection\/\d+$/,
   /^\/discover\/(tv|movie)$/,
   /^\/trending\/(tv|movie)\/week$/,
