@@ -5,7 +5,7 @@
 // attach the per-user actor ID, and relay the result.
 const { getPool } = require("./db");
 const { throttle } = require("./tmdbThrottle");
-const { isConfigured, actorIdFor, commsRequest } = require("./commsuni");
+const { isConfigured, actorIdFor, commsRequest, canWrite } = require("./commsuni");
 const store = require("./commsStore");
 const { tvdbIdForMovie } = require("./tvdbMovie");
 const counts = require("./commsCounts");
@@ -133,6 +133,7 @@ function mountComms(app, { requireAuth, asyncHandler }) {
     res.set("Cache-Control", "private, no-store");
     res.json({
       available: true,
+      canWrite: canWrite(),
       comments,
       nextCursor: r.data.nextCursor || null,
       sort: r.data.sort || sort,

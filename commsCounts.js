@@ -2,7 +2,7 @@
 // Short-lived caches for the comment counts shown on movie and episode rows (CommsUni terms §A8.2:
 // short TTL, refreshed after our own writes). Shared by commsBoard.js (reads) and commsWrite.js (invalidation).
 const MOVIE_TTL_MS = 5 * 60 * 1000;
-const EPISODE_TTL_MS = 10 * 60 * 1000;
+const EPISODE_TTL_MS = 5 * 60 * 1000;
 
 const movieTotals = new Map();
 const episodeTotals = new Map();

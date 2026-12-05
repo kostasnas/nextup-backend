@@ -5,7 +5,7 @@
 const crypto = require("crypto");
 const { getPool } = require("./db");
 const { getUserDisplayInfo } = require("./db");
-const { isConfigured, actorIdFor, commsRequest } = require("./commsuni");
+const { isConfigured, actorIdFor, commsRequest, canWrite, markWriteBlocked } = require("./commsuni");
 const { tvdbIdForShow } = require("./commsBoard");
 const { tvdbIdForMovie } = require("./tvdbMovie");
 const { throttle } = require("./tmdbThrottle");
@@ -137,6 +137,7 @@ function mountCommsWrite(app, { requireAuth, asyncHandler }) {
   // Posting, liking, marking spoilers, profile changes: blocked for suspended users.
   // Report, Block and own-comment delete stay available on purpose.
   const notSuspended = asyncHandler(async (req, res, next) => {
+    if (!canWrite()) return fail(res, 403, "Posting is not available right now. You can still read comments.", "read_only");
     if (await store.isSuspended(req.userId)) return fail(res, 403, "Your commenting access is suspended.", "suspended");
     next();
   });
@@ -230,6 +231,7 @@ function mountCommsWrite(app, { requireAuth, asyncHandler }) {
 
     const body = { ...(mod.text ? { text: mod.text } : {}), ...(image ? { attachments: [{ url: image.url, contentType: image.contentType, provider: "scenera" }] } : gif ? { attachments: [{ url: gif.url, contentType: gif.contentType, provider: gif.provider }] } : {}), isSpoiler: req.body?.isSpoiler === true, ...(language ? { language } : {}), ...(extra?.entity ? { entity: extra.entity } : {}) };
     const r = await commsRequest(path, { method: "POST", actorId, idempotencyKey: key, body });
+    if (r.status === 403) { markWriteBlocked(); return fail(res, 403, "Posting is not available right now. You can still read comments.", "read_only"); }
     if (!r.ok) return upstreamFail(res, r, kind);
     const comment = r.data?.comment;
     if (comment?.userId) {

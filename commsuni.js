@@ -8,9 +8,25 @@ const crypto = require("crypto");
 
 const BASE = process.env.COMMS_API_BASE || "https://api.commsuni.tv/v1";
 
-function isConfigured() {
-  return Boolean(process.env.COMMS_API_KEY);
+// Key rotation (terms §A5.2: two keys valid at the same time). COMMS_API_KEY is the one in use; during a
+// rotation, put the new key in COMMS_API_KEY_NEXT. If CommsUni answers 401 to the first, the second is tried,
+// and once it works it is used first. Afterwards move it into COMMS_API_KEY and clear COMMS_API_KEY_NEXT.
+let preferNext = false;
+function keyList() {
+  const a = process.env.COMMS_API_KEY, b = process.env.COMMS_API_KEY_NEXT;
+  const list = [a, b].filter(Boolean);
+  return preferNext && list.length > 1 ? [list[1], list[0]] : list;
 }
+
+function isConfigured() {
+  return Boolean(process.env.COMMS_API_KEY || process.env.COMMS_API_KEY_NEXT);
+}
+
+// Posting needs the archive:write scope (terms §A4.3). If CommsUni refuses a write with 403, the app is told
+// to show the board read-only; this is checked again after 10 minutes in case the scope came back.
+let writeBlockedUntil = 0;
+function canWrite() { return Date.now() >= writeBlockedUntil; }
+function markWriteBlocked() { writeBlockedUntil = Date.now() + 10 * 60 * 1000; }
 
 // Opaque, stable, one-per-user identifier: hex HMAC-SHA256(secret, userId).
 // COMMS_ACTOR_SECRET must stay constant forever, or every user's identity changes.
@@ -26,8 +42,9 @@ function actorIdFor(userId) {
  */
 async function commsRequest(path, { method = "GET", body, actorId, idempotencyKey, timeoutMs = 10000 } = {}) {
   if (!isConfigured()) throw new Error("COMMS_API_KEY is not set");
+  const keys = keyList();
   const headers = {
-    Authorization: `Bearer ${process.env.COMMS_API_KEY}`,
+    Authorization: `Bearer ${keys[0]}`,
     Accept: "application/json",
   };
   if (actorId) headers["X-TVTA-Actor-ID"] = actorId;
@@ -37,12 +54,17 @@ async function commsRequest(path, { method = "GET", body, actorId, idempotencyKe
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${BASE}${path}`, {
+    const send = (h) => fetch(`${BASE}${path}`, {
       method,
-      headers,
+      headers: h,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
+    let res = await send(headers);
+    if (res.status === 401 && keys.length > 1) {
+      const retry = await send({ ...headers, Authorization: `Bearer ${keys[1]}` });
+      if (retry.status !== 401) { preferNext = !preferNext; res = retry; }
+    }
     let json = null;
     const text = await res.text();
     if (text) { try { json = JSON.parse(text); } catch { json = { raw: text.slice(0, 300) }; } }
@@ -95,4 +117,4 @@ async function runSmokeTest({ write = false } = {}) {
   return out;
 }
 
-module.exports = { isConfigured, actorIdFor, commsRequest, runSmokeTest };
+module.exports = { isConfigured, actorIdFor, commsRequest, runSmokeTest, canWrite, markWriteBlocked };
