@@ -23,6 +23,7 @@ const { getOrCreateInviteCode, findInviterByCode } = require("./invites");
 const { sendFriendRequest, listFriends, acceptFriendRequest, declineFriendRequest, removeFriend, getFriendFavorites, getFriendWatching } = require("./friends");
 const { sendMessage, getMessages, deleteMessage, markDelivered } = require("./messages");
 const { getComments, getCommentCountsForShow, addComment, deleteComment, toggleCommentLike, getEpisodeContext, getMovieComments, addMovieComment, getMovieContext, getMovieCommentCount } = require("./episodeComments");
+const { translateComment } = require("./commentTranslate");
 const { forEachConcurrent } = require("./concurrency");
 const MOVIE_IMPORT_CONCURRENCY = 12;
 const { getMovieWatchlist, setMovieStatus, updateMovieEntry, removeMovie } = require("./movies");
@@ -910,6 +911,17 @@ app.post("/movies/:tmdbId/comments", requireAuth, asyncHandler(async (req, res) 
 app.delete("/comments/:id", requireAuth, asyncHandler(async (req, res) => {
   const result = await deleteComment(supabase, req.params.id, req.userId);
   res.json(result);
+}));
+
+// "Translate" button on a Scenera comment: ?lang=<the reader's app language>. Cached per comment + language.
+const commentTranslateLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => req.userId || req.ip, message: { error: "Too many translations, try again in a minute" } });
+app.get("/comments/:id/translate", requireAuth, commentTranslateLimiter, asyncHandler(async (req, res) => {
+  try {
+    res.json(await translateComment(req.params.id, req.query.lang));
+  } catch (e) {
+    if (e.status) return res.status(e.status).json({ error: e.message });
+    throw e;
+  }
 }));
 
 app.post("/comments/:id/like", requireAuth, asyncHandler(async (req, res) => {
