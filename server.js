@@ -561,6 +561,7 @@ app.get("/shows/:tmdbId/watch-again", requireAuth, watchAgainRoute((req) => watc
 app.put("/shows/:tmdbId/watch-again", requireAuth, watchAgainRoute((req) => watchAgain.setShowWatchAgain(supabase, req.userId, req.params.tmdbId, !!req.body.on)));
 app.post("/shows/:tmdbId/start-rewatch", requireAuth, watchAgainRoute((req) => watchAgain.startShowRewatch(supabase, req.userId, req.params.tmdbId)));
 app.delete("/shows/:tmdbId/start-rewatch", requireAuth, watchAgainRoute((req) => watchAgain.cancelShowRewatch(supabase, req.userId, req.params.tmdbId)));
+app.get("/watch-again/search", requireAuth, asyncHandler(async (req, res) => { res.json(await watchAgain.searchWatchAgainCandidates(req.userId, req.query.q)); }));
 app.get("/watch-again", requireAuth, asyncHandler(async (req, res) => { res.json(await watchAgain.listWatchAgain(req.userId)); }));
 app.get("/stats/rewatches", requireAuth, asyncHandler(async (req, res) => { res.json(await watchAgain.rewatchStats(req.userId)); }));
 

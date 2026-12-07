@@ -262,6 +262,33 @@ async function listWatchAgain(userId) {
   return items;
 }
 
+// Search inside the person's own library for something to put on "Watch again later": watched movies and
+// shows that were started (anything but Planned). Each hit says whether it is already on the list.
+async function searchWatchAgainCandidates(userId, q) {
+  const text = String(q || "").trim().slice(0, 80);
+  if (text.length < 2) return [];
+  const like = `%${text.replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+  const pool = getPool();
+  const { rows: movies } = await pool.query(
+    `select m.tmdb_id, m.title, m.poster_path, w.watch_again
+       from user_movie_watchlist w join movies m on m.id = w.movie_id
+      where w.user_id = $1 and w.status = 'watched' and m.title ilike $2
+      order by m.title limit 15`,
+    [userId, like]
+  );
+  const { rows: shows } = await pool.query(
+    `select s.tmdb_id, s.title, s.poster_path, w.watch_again, w.status
+       from user_watchlist w join shows s on s.id = w.show_id
+      where w.user_id = $1 and w.status <> 'planned' and s.title ilike $2
+      order by s.title limit 15`,
+    [userId, like]
+  );
+  return [
+    ...shows.map((r) => ({ kind: "show", tmdbId: r.tmdb_id, title: r.title, posterPath: r.poster_path, status: r.status, watchAgain: !!r.watch_again })),
+    ...movies.map((r) => ({ kind: "movie", tmdbId: r.tmdb_id, title: r.title, posterPath: r.poster_path, status: "watched", watchAgain: !!r.watch_again })),
+  ];
+}
+
 // Re-watch totals for the Stats screen: episodes and movies watched again, hours, this month.
 async function rewatchStats(userId) {
   const pool = getPool();
@@ -291,5 +318,5 @@ async function rewatchStats(userId) {
 module.exports = {
   getMovieRewatchInfo, logMovieRewatch, removeMovieRewatch, setMovieWatchAgain,
   getShowWatchAgainInfo, setShowWatchAgain, startShowRewatch, cancelShowRewatch, finishShowRewatchIfLast,
-  listWatchAgain, rewatchStats,
+  listWatchAgain, rewatchStats, searchWatchAgainCandidates,
 };
