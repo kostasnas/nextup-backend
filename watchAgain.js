@@ -262,31 +262,49 @@ async function listWatchAgain(userId) {
   return items;
 }
 
-// Search inside the person's own library for something to put on "Watch again later": watched movies and
-// shows that were started (anything but Planned). Each hit says whether it is already on the list.
-async function searchWatchAgainCandidates(userId, q) {
+// Titles from the person's own library to put on "Watch again later".
+//  - no text: browse mode, the ones that are really finished (watched movies, Completed / Up to date shows)
+//  - with text: search, which also finds shows still being watched (anything but Planned)
+// Most recently watched first, 30 per page (offset), kind = all | show | movie. Each hit says whether it is
+// already on the list.
+async function searchWatchAgainCandidates(userId, q, { kind = "all", offset = 0, limit = 30 } = {}) {
   const text = String(q || "").trim().slice(0, 80);
-  if (text.length < 2) return [];
-  const like = `%${text.replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+  const off = Math.max(0, parseInt(offset, 10) || 0);
+  const lim = Math.min(50, Math.max(1, parseInt(limit, 10) || 30));
+  const need = off + lim;
+  const like = text ? `%${text.replace(/[\\%_]/g, (c) => "\\" + c)}%` : null;
   const pool = getPool();
-  const { rows: movies } = await pool.query(
-    `select m.tmdb_id, m.title, m.poster_path, w.watch_again
-       from user_movie_watchlist w join movies m on m.id = w.movie_id
-      where w.user_id = $1 and w.status = 'watched' and m.title ilike $2
-      order by m.title limit 15`,
-    [userId, like]
-  );
-  const { rows: shows } = await pool.query(
-    `select s.tmdb_id, s.title, s.poster_path, w.watch_again, w.status
-       from user_watchlist w join shows s on s.id = w.show_id
-      where w.user_id = $1 and w.status <> 'planned' and s.title ilike $2
-      order by s.title limit 15`,
-    [userId, like]
-  );
+  let movies = [];
+  let shows = [];
+  if (kind !== "show") {
+    ({ rows: movies } = await pool.query(
+      `select m.tmdb_id, m.title, m.poster_path, w.watch_again, w.watched_at as at
+         from user_movie_watchlist w join movies m on m.id = w.movie_id
+        where w.user_id = $1 and w.status = 'watched' and ($2::text is null or m.title ilike $2)
+        order by w.watched_at desc nulls last, m.title limit $3`,
+      [userId, like, need]
+    ));
+  }
+  if (kind !== "movie") {
+    ({ rows: shows } = await pool.query(
+      `with last as (
+         select e.show_id, max(we.watched_at) as at
+           from watched_episodes we join episodes e on e.id = we.episode_id
+          where we.user_id = $1 group by e.show_id)
+       select s.tmdb_id, s.title, s.poster_path, w.watch_again, w.status, last.at
+         from user_watchlist w join shows s on s.id = w.show_id left join last on last.show_id = w.show_id
+        where w.user_id = $1
+          and (($2::text is null and w.status in ('completed', 'up_to_date')) or ($2::text is not null and w.status <> 'planned'))
+          and ($2::text is null or s.title ilike $2)
+        order by last.at desc nulls last, s.title limit $3`,
+      [userId, like, need]
+    ));
+  }
+  const when = (r) => (r.at ? new Date(r.at).getTime() : 0);
   return [
-    ...shows.map((r) => ({ kind: "show", tmdbId: r.tmdb_id, title: r.title, posterPath: r.poster_path, status: r.status, watchAgain: !!r.watch_again })),
-    ...movies.map((r) => ({ kind: "movie", tmdbId: r.tmdb_id, title: r.title, posterPath: r.poster_path, status: "watched", watchAgain: !!r.watch_again })),
-  ];
+    ...shows.map((r) => ({ kind: "show", tmdbId: r.tmdb_id, title: r.title, posterPath: r.poster_path, status: r.status, watchAgain: !!r.watch_again, at: when(r) })),
+    ...movies.map((r) => ({ kind: "movie", tmdbId: r.tmdb_id, title: r.title, posterPath: r.poster_path, status: "watched", watchAgain: !!r.watch_again, at: when(r) })),
+  ].sort((x, y) => y.at - x.at || x.title.localeCompare(y.title)).slice(off, need).map(({ at, ...rest }) => rest);
 }
 
 // Re-watch totals for the Stats screen: episodes and movies watched again, hours, this month.
