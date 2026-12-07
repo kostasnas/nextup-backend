@@ -31,8 +31,9 @@ const { fillMovieCollection, getSagas } = require("./movieCollections");
 const { getFavoriteCharacters, addFavoriteCharacter, removeFavoriteCharacter, getCharacterVoteCounts } = require("./favoriteCharacters");
 const { buildAccountExport, buildExportZip } = require("./accountExport");
 const { mountReleaseCards } = require("./releaseCards");
-const { listFeatureRequests, createFeatureRequest, toggleVote } = require("./featureRequests");
+const { listFeatureRequests, createFeatureRequest, toggleVote, addReply } = require("./featureRequests");
 const { logRewatch, removeRewatch, getRewatchCountsForShow } = require("./episodeRewatches");
+const watchAgain = require("./watchAgain");
 const { getEmotionCountsForShow } = require("./episodeEmotions");
 const { createConnectUrl, handleCallback, disconnectTrakt, getTraktStatus } = require("./traktAuth");
 const { syncAllTraktUsers } = require("./traktSync");
@@ -540,8 +541,28 @@ app.delete("/trakt/connection", requireAuth, asyncHandler(async (req, res) => {
 
 app.post("/episodes/:id/rewatch", requireAuth, asyncHandler(async (req, res) => {
   const result = await logRewatch(supabase, req.userId, req.params.id);
-  res.json(result);
+  // Only a show in "Start watching again" mode reacts to this, and only on its last aired episode.
+  let finish = { finished: false };
+  try { finish = await watchAgain.finishShowRewatchIfLast(req.userId, req.params.id); }
+  catch (e) { console.error("finishShowRewatchIfLast failed:", e.message); }
+  res.json({ ...result, ...finish });
 }));
+
+// Re-watch for movies, "Watch again later" (movies and shows), "Start watching again" (shows).
+const watchAgainRoute = (fn) => asyncHandler(async (req, res) => {
+  try { res.json(await fn(req)); }
+  catch (e) { if (e.status) return res.status(e.status).json({ error: e.message }); throw e; }
+});
+app.get("/movies/:tmdbId/rewatch", requireAuth, watchAgainRoute((req) => watchAgain.getMovieRewatchInfo(supabase, req.userId, req.params.tmdbId)));
+app.post("/movies/:tmdbId/rewatch", requireAuth, watchAgainRoute((req) => watchAgain.logMovieRewatch(supabase, req.userId, req.params.tmdbId)));
+app.delete("/movies/:tmdbId/rewatch", requireAuth, watchAgainRoute((req) => watchAgain.removeMovieRewatch(supabase, req.userId, req.params.tmdbId)));
+app.put("/movies/:tmdbId/watch-again", requireAuth, watchAgainRoute((req) => watchAgain.setMovieWatchAgain(supabase, req.userId, req.params.tmdbId, !!req.body.on)));
+app.get("/shows/:tmdbId/watch-again", requireAuth, watchAgainRoute((req) => watchAgain.getShowWatchAgainInfo(supabase, req.userId, req.params.tmdbId)));
+app.put("/shows/:tmdbId/watch-again", requireAuth, watchAgainRoute((req) => watchAgain.setShowWatchAgain(supabase, req.userId, req.params.tmdbId, !!req.body.on)));
+app.post("/shows/:tmdbId/start-rewatch", requireAuth, watchAgainRoute((req) => watchAgain.startShowRewatch(supabase, req.userId, req.params.tmdbId)));
+app.delete("/shows/:tmdbId/start-rewatch", requireAuth, watchAgainRoute((req) => watchAgain.cancelShowRewatch(supabase, req.userId, req.params.tmdbId)));
+app.get("/watch-again", requireAuth, asyncHandler(async (req, res) => { res.json(await watchAgain.listWatchAgain(req.userId)); }));
+app.get("/stats/rewatches", requireAuth, asyncHandler(async (req, res) => { res.json(await watchAgain.rewatchStats(req.userId)); }));
 
 app.delete("/episodes/:id/rewatch", requireAuth, asyncHandler(async (req, res) => {
   const result = await removeRewatch(supabase, req.userId, req.params.id);
@@ -760,9 +781,33 @@ app.get("/surprise-pick", requireAuth, asyncHandler(async (req, res) => {
   res.json({ pick, poolSize: pool.length, strip });
 }));
 
+const ADMIN_USER_ID = process.env.ADMIN_USER_ID || "47d65eeb-e49b-4854-a5e4-64b468541886";
+
 app.get("/feature-requests", requireAuth, asyncHandler(async (req, res) => {
-  const list = await listFeatureRequests(supabase, req.userId);
+  const list = await listFeatureRequests(supabase, req.userId, { isAdmin: req.userId === ADMIN_USER_ID });
   res.json(list);
+}));
+
+// Only the developer account can answer. The person who wrote the request gets an in-app notification and a push.
+app.post("/feature-requests/:id/reply", requireAuth, asyncHandler(async (req, res) => {
+  if (req.userId !== ADMIN_USER_ID) return res.status(403).json({ error: "only the developer can reply" });
+  const body = String(req.body.body || "").trim();
+  if (!body) return res.status(400).json({ error: "body is required" });
+  if (body.length > 1000) return res.status(400).json({ error: "body must be 1000 characters or fewer" });
+  const result = await addReply(supabase, req.userId, req.params.id, body);
+  if (!result) return res.status(404).json({ error: "request not found" });
+  // The request may have been posted by the developer account itself: nothing to notify then.
+  if (result.requesterId && result.requesterId !== req.userId) {
+    createNotification(supabase, result.requesterId, {
+      type: "feature_request_reply",
+      title: "Kostas replied to your idea",
+      body,
+      data: { featureRequestId: req.params.id, label: result.title },
+    }).catch((e) => console.error("Failed to save feature request reply notification:", e.message));
+    sendPushToUser(supabase, result.requesterId, { title: "Kostas replied to your idea", body: body.slice(0, 120) })
+      .catch((e) => console.error("Failed to push feature request reply:", e.message));
+  }
+  res.json(result.reply);
 }));
 
 // Public, read-only mirror of the feature-request board — shown on
