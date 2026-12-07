@@ -263,11 +263,12 @@ async function listWatchAgain(userId) {
 }
 
 // Titles from the person's own library to put on "Watch again later".
-//  - no text: browse mode, the ones that are really finished (watched movies, Completed / Up to date shows)
-//  - with text: search, which also finds shows still being watched (anything but Planned)
-// Most recently watched first, 30 per page (offset), kind = all | show | movie. Each hit says whether it is
-// already on the list.
-async function searchWatchAgainCandidates(userId, q, { kind = "all", offset = 0, limit = 30 } = {}) {
+// Everything seen except Planned: watched movies and shows that are Completed, Up to date, Watching or
+// Dropped. Optional text narrows by title. Most recently watched first, 30 per page (offset),
+// kind = all | show | movie, status = any | completed | up_to_date | watching | dropped (a show status
+// leaves the movies out, they have none). Each hit says whether it is already on the list.
+async function searchWatchAgainCandidates(userId, q, { kind = "all", offset = 0, limit = 30, status = "any" } = {}) {
+  const st = ["completed", "up_to_date", "watching", "dropped"].includes(status) ? status : null;
   const text = String(q || "").trim().slice(0, 80);
   const off = Math.max(0, parseInt(offset, 10) || 0);
   const lim = Math.min(50, Math.max(1, parseInt(limit, 10) || 30));
@@ -276,7 +277,7 @@ async function searchWatchAgainCandidates(userId, q, { kind = "all", offset = 0,
   const pool = getPool();
   let movies = [];
   let shows = [];
-  if (kind !== "show") {
+  if (kind !== "show" && !st) {
     ({ rows: movies } = await pool.query(
       `select m.tmdb_id, m.title, m.poster_path, w.watch_again, w.watched_at as at
          from user_movie_watchlist w join movies m on m.id = w.movie_id
@@ -294,10 +295,10 @@ async function searchWatchAgainCandidates(userId, q, { kind = "all", offset = 0,
        select s.tmdb_id, s.title, s.poster_path, w.watch_again, w.status, last.at
          from user_watchlist w join shows s on s.id = w.show_id left join last on last.show_id = w.show_id
         where w.user_id = $1
-          and (($2::text is null and w.status in ('completed', 'up_to_date')) or ($2::text is not null and w.status <> 'planned'))
+          and w.status <> 'planned' and ($4::text is null or w.status = $4)
           and ($2::text is null or s.title ilike $2)
         order by last.at desc nulls last, s.title limit $3`,
-      [userId, like, need]
+      [userId, like, need, st]
     ));
   }
   const when = (r) => (r.at ? new Date(r.at).getTime() : 0);
