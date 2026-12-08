@@ -4,8 +4,8 @@
 // moves a request's status (open -> planned -> shipped / declined)
 // directly in Supabase's table editor — no separate admin UI needed.
 
-// `isAdmin`: the developer account. It gets a canReply flag and sees every reply; everyone else sees the
-// replies only under the request they wrote themselves (a reply is a private answer, not a public comment).
+// `isAdmin`: the developer account. It gets the canReply flag. Replies are public: everyone (also the
+// signed-out /roadmap) sees them under the request. The notification + push still go only to the author.
 async function listFeatureRequests(supabase, userId, { isAdmin = false } = {}) {
   const { data: requests, error } = await supabase
     .from("feature_requests")
@@ -19,7 +19,7 @@ async function listFeatureRequests(supabase, userId, { isAdmin = false } = {}) {
   if (votesError) throw votesError;
 
   const repliesByRequest = {};
-  if (userId) {
+  {
     const { data: replies, error: repliesError } = await supabase
       .from("feature_request_replies")
       .select("id, feature_request_id, body, created_at")
@@ -48,7 +48,7 @@ async function listFeatureRequests(supabase, userId, { isAdmin = false } = {}) {
     voteCount: voteCounts[r.id] || 0,
     votedByMe: myVotes.has(r.id),
     canReply: !!isAdmin,
-    replies: userId && (isAdmin || r.user_id === userId) ? repliesByRequest[r.id] || [] : [],
+    replies: repliesByRequest[r.id] || [],
   }));
 
   // Open/planned requests first (ranked by votes) — shipped/declined
