@@ -218,7 +218,9 @@ function buildRewind(rows, year, tz, now = new Date()) {
 
   const gc = new Map();
   for (const s of ranked) for (const g of s.genres || []) gc.set(g, (gc.get(g) || 0) + 1);
-  const topGenres = [...gc.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name);
+  const genreTop = [...gc.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const topGenres = genreTop.map(([name]) => name);
+  const topGenreCounts = genreTop.map(([name, shows]) => ({ name, shows })); // distinct shows per genre
 
   // Weekdays by number of episodes, in the person's time zone.
   const wd = weekdayIn(tz);
@@ -257,6 +259,7 @@ function buildRewind(rows, year, tz, now = new Date()) {
     ...base,
     top5,
     topGenres,
+    topGenreCounts,
     weekdays,
     personality,
     activeDays: dayKeys.size,
