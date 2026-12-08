@@ -116,6 +116,19 @@ function buildOverview({ eps, movies, reactions = [], firstImport }, now = new D
   };
 }
 
+// Bulk marking ("mark all previous", a whole series ticked at once) stamps hundreds of episodes on one day.
+// For the year card and the Rewind, a show with more than 12 hours on a single (UTC) day is treated as
+// marked in bulk: those rows are left out. Nothing changes in the database or in the Stats screen.
+const BULK_MINUTES_PER_SHOW_DAY = 720;
+function dropBulk(dated) {
+  const per = new Map();
+  for (const { t, r } of dated) {
+    const k = t.toISOString().slice(0, 10) + "|" + r.show_id;
+    per.set(k, (per.get(k) || 0) + Number(r.rt));
+  }
+  return dated.filter(({ t, r }) => per.get(t.toISOString().slice(0, 10) + "|" + r.show_id) <= BULK_MINUTES_PER_SHOW_DAY);
+}
+
 // "My year on screen" card (GET /stats/year?year=2026): the person's own totals for one calendar year.
 // Only episodes with a real watch date inside that year count (see isDated: count-based and "stamped now"
 // import rows have no real date, so they never inflate a year). Movies have no source column, so a movie
@@ -126,10 +139,10 @@ const MIN_EPISODES_FOR_CARD = 10;
 
 function buildYear({ eps, movies, firstImport }, year, now = new Date()) {
   const inYear = (d) => d && !Number.isNaN(d.getTime()) && d.getUTCFullYear() === year;
-  const dated = eps
+  const dated = dropBulk(eps
     .filter((r) => isDated(r, firstImport))
     .map((r) => ({ t: new Date(r.watched_at), r }))
-    .filter((x) => inYear(x.t));
+    .filter((x) => inYear(x.t)));
 
   const importFrom = firstImport ? new Date(firstImport).getTime() - 3600000 : null;
   const importTo = firstImport ? new Date(firstImport).getTime() + DAY : null;
@@ -202,10 +215,10 @@ function weekdayIn(tz) {
 function buildRewind(rows, year, tz, now = new Date()) {
   const base = buildYear(rows, year, now);
   const { eps, movies, firstImport } = rows;
-  const dated = eps
+  const dated = dropBulk(eps
     .filter((r) => isDated(r, firstImport))
     .map((r) => ({ t: new Date(r.watched_at), r }))
-    .filter((x) => !Number.isNaN(x.t.getTime()) && x.t.getUTCFullYear() === year);
+    .filter((x) => !Number.isNaN(x.t.getTime()) && x.t.getUTCFullYear() === year));
 
   const byShow = new Map();
   for (const { t, r } of dated) {
@@ -271,16 +284,18 @@ function buildRewind(rows, year, tz, now = new Date()) {
 // Everyone's minutes in a year, for "you are in the top X%". Same dating rule as isDated, in SQL:
 // count-based TV Time rows never count; other import rows count only if stamped before the first import.
 const RANK_SQL = `
-  with fi as (select user_id, min(created_at) as f from import_jobs group by user_id)
-  select we.user_id, sum(coalesce(s.avg_episode_runtime, 42))::float as minutes
-    from watched_episodes we
-    join episodes e on e.id = we.episode_id
-    join shows s on s.id = e.show_id
-    left join fi on fi.user_id = we.user_id
-   where we.watched_at >= $1 and we.watched_at < $2
-     and coalesce(we.source, '') <> 'import_tvtime'
-     and not (coalesce(we.source, '') like 'import%' and fi.f is not null and we.watched_at >= fi.f - interval '1 hour')
-   group by we.user_id`;
+  with fi as (select user_id, min(created_at) as f from import_jobs group by user_id),
+  rows as (
+    select we.user_id, e.show_id, (we.watched_at at time zone 'UTC')::date as d, coalesce(s.avg_episode_runtime, 42)::float as rt
+      from watched_episodes we
+      join episodes e on e.id = we.episode_id
+      join shows s on s.id = e.show_id
+      left join fi on fi.user_id = we.user_id
+     where we.watched_at >= $1 and we.watched_at < $2
+       and coalesce(we.source, '') <> 'import_tvtime'
+       and not (coalesce(we.source, '') like 'import%' and fi.f is not null and we.watched_at >= fi.f - interval '1 hour')),
+  per_day as (select user_id, show_id, d, sum(rt) as m from rows group by user_id, show_id, d)
+  select user_id, sum(m)::float as minutes from per_day where m <= 720 group by user_id`;
 
 function topPercent(allMinutes, mine) {
   const list = allMinutes.filter((m) => m > 0);
