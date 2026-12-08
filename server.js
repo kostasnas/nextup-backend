@@ -38,7 +38,7 @@ const { getEmotionCountsForShow } = require("./episodeEmotions");
 const { createConnectUrl, handleCallback, disconnectTrakt, getTraktStatus } = require("./traktAuth");
 const { syncAllTraktUsers } = require("./traktSync");
 const { findUserByEmail, findUserByUsername, getSignupRank, getPioneerNumber, getStatsRows, getPool } = require("./db");
-const { buildOverview, buildYear, buildMonth } = require("./statsOverview");
+const { buildOverview, buildYear, buildMonth, buildRewind, topPercent, RANK_SQL } = require("./statsOverview");
 const { getShowCommunityRating } = require("./showRatings");
 const { createNotification, syncImportReviewNotification, notifyEpisodeWatchersOfComment, notifyMovieWatchersOfComment, listNotifications, getUnreadCount, markAllRead, markRead, markManyRead, clearRead, purgeOldRead } = require("./notifications");
 const { runSmokeTest: runCommsSmokeTest } = require("./commsuni");
@@ -182,6 +182,7 @@ async function requireAuth(req, res, next) {
 
   req.userId = data.user.id;
   req.userEmail = data.user.email;
+  req.userTz = data.user.user_metadata?.acquisition?.tz || null; // the phone's reported time zone, if any
   // So an error in Sentry says whose request it was (id only, never the email).
   try { Sentry.getIsolationScope().setUser({ id: data.user.id }); } catch { /* never break a request over this */ }
   next();
@@ -695,6 +696,37 @@ app.get("/stats/year", requireAuth, asyncHandler(async (req, res) => {
   const year = req.query.year === undefined ? nowYear : Number.parseInt(req.query.year, 10);
   if (!Number.isInteger(year) || year < 2000 || year > nowYear) return res.status(400).json({ error: "Invalid year" });
   res.json(buildYear(await getStatsRows(req.userId), year));
+}));
+
+// "2026 Rewind" stories. For now only the accounts in REWIND_EMAILS (default: the developer's) get it;
+// REWIND_OPEN=1 opens it to everyone with no app update needed (the app hides Rewind on 403).
+const REWIND_EMAILS = (process.env.REWIND_EMAILS || "knasiovas@gmail.com").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+const rewindAllowed = (email) => process.env.REWIND_OPEN === "1" || REWIND_EMAILS.includes(String(email || "").toLowerCase());
+const rankCache = new Map(); // year -> { at, minutes: number[] }  (everyone's minutes, refreshed hourly)
+async function yearMinutesOfEveryone(year) {
+  const hit = rankCache.get(year);
+  if (hit && Date.now() - hit.at < 3600000) return hit.minutes;
+  const { rows } = await getPool().query(RANK_SQL, [`${year}-01-01T00:00:00Z`, `${year + 1}-01-01T00:00:00Z`]);
+  const minutes = rows.map((r) => Number(r.minutes));
+  rankCache.set(year, { at: Date.now(), minutes });
+  return minutes;
+}
+
+app.get("/stats/rewind", requireAuth, asyncHandler(async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!rewindAllowed(req.userEmail)) return res.status(403).json({ error: "not available yet" });
+  const nowYear = new Date().getUTCFullYear();
+  const year = req.query.year === undefined ? nowYear : Number.parseInt(req.query.year, 10);
+  if (!Number.isInteger(year) || year < 2000 || year > nowYear) return res.status(400).json({ error: "Invalid year" });
+  const out = buildRewind(await getStatsRows(req.userId), year, req.userTz);
+  let rank = null;
+  try {
+    // The ranking query uses the plain episode minutes, so compare like with like (no movies).
+    const mine = out.top5.length ? (await yearMinutesOfEveryone(year)) : [];
+    const myEpisodeMinutes = Math.round(out.totalMinutes - (out.movieMinutes || 0));
+    rank = topPercent(mine, myEpisodeMinutes);
+  } catch (e) { console.error("rewind rank failed:", e.message); }
+  res.json({ ...out, rank });
 }));
 
 // "My month" share card: totals for one calendar month (default: this month).

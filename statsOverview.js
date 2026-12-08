@@ -186,6 +186,106 @@ function buildYear({ eps, movies, firstImport }, year, now = new Date()) {
   };
 }
 
+// "2026 Rewind" stories (GET /stats/rewind): the year card's numbers plus what the stories need — top 5
+// shows with minutes, top 5 genres, busiest/quietest weekday and a watching personality. Same rules as
+// buildYear: only episodes with a real watch date inside the year. Weekdays use the person's own time zone
+// (the one their phone reported), so a Brazilian watching at 22:00 counts on that day, not the next UTC day.
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function weekdayIn(tz) {
+  let f;
+  try { f = new Intl.DateTimeFormat("en-US", { timeZone: tz || "UTC", weekday: "short" }); } catch { f = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short" }); }
+  const idx = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return (d) => idx[f.format(d)];
+}
+
+function buildRewind(rows, year, tz, now = new Date()) {
+  const base = buildYear(rows, year, now);
+  const { eps, movies, firstImport } = rows;
+  const dated = eps
+    .filter((r) => isDated(r, firstImport))
+    .map((r) => ({ t: new Date(r.watched_at), r }))
+    .filter((x) => !Number.isNaN(x.t.getTime()) && x.t.getUTCFullYear() === year);
+
+  const byShow = new Map();
+  for (const { t, r } of dated) {
+    const s = byShow.get(r.show_id) || { title: r.title, posterPath: r.poster_path, genres: r.genres, episodes: 0, minutes: 0, last: 0 };
+    s.episodes += 1; s.minutes += Number(r.rt); s.last = Math.max(s.last, t.getTime());
+    byShow.set(r.show_id, s);
+  }
+  const ranked = [...byShow.values()].sort((a, b) => b.minutes - a.minutes || b.episodes - a.episodes || b.last - a.last);
+  const top5 = ranked.slice(0, 5).map((s) => ({ title: s.title, posterPath: s.posterPath || null, episodes: s.episodes, minutes: Math.round(s.minutes) }));
+
+  const gc = new Map();
+  for (const s of ranked) for (const g of s.genres || []) gc.set(g, (gc.get(g) || 0) + 1);
+  const topGenres = [...gc.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name);
+
+  // Weekdays by number of episodes, in the person's time zone.
+  const wd = weekdayIn(tz);
+  const perDay = [0, 0, 0, 0, 0, 0, 0];
+  const dayKeys = new Set(); // distinct local days with activity
+  const plays = new Map(); // local day|show -> episodes that day
+  const dayFmt = (() => { try { return new Intl.DateTimeFormat("en-CA", { timeZone: tz || "UTC" }); } catch { return new Intl.DateTimeFormat("en-CA", { timeZone: "UTC" }); } })();
+  for (const { t, r } of dated) {
+    perDay[wd(t)] += 1;
+    const k = dayFmt.format(t);
+    dayKeys.add(k);
+    plays.set(k + "|" + r.show_id, (plays.get(k + "|" + r.show_id) || 0) + 1);
+  }
+  const order = perDay.map((n, i) => ({ i, n }));
+  const most = [...order].sort((a, b) => b.n - a.n)[0];
+  const least = [...order].sort((a, b) => a.n - b.n)[0];
+  const weekdays = dated.length ? { most: WEEKDAYS[most.i], least: WEEKDAYS[least.i], counts: perDay } : null;
+
+  // Watching personality: each trait gets a score (1 = just reaches it); the strongest is the main one,
+  // the next one above 1 the "hint of". Nobody gets nothing: "steady" is the fallback.
+  const yearMovieMinutes = base.totalMinutes - Math.round(ranked.reduce((n, s) => n + s.minutes, 0));
+  const biggestDay = Math.max(0, ...plays.values());
+  const weekend = perDay[0] + perDay[6];
+  const traits = [
+    ["binger", biggestDay / 6],
+    ["explorer", byShow.size / 25],
+    ["loyalist", ranked[0] && base.totalMinutes ? (ranked[0].minutes / base.totalMinutes) / 0.35 : 0],
+    ["weekender", dated.length >= 20 ? (weekend / dated.length) / 0.45 : 0],
+    ["daily", dayKeys.size / 150],
+    ["moviebuff", base.totalMinutes ? (Math.max(0, yearMovieMinutes) / base.totalMinutes) / 0.4 : 0],
+  ].sort((a, b) => b[1] - a[1]);
+  const strong = traits.filter(([, s]) => s >= 1);
+  const personality = { main: strong[0]?.[0] || "steady", hint: strong[1]?.[0] || null };
+
+  return {
+    ...base,
+    top5,
+    topGenres,
+    weekdays,
+    personality,
+    activeDays: dayKeys.size,
+    movieMinutes: Math.max(0, yearMovieMinutes),
+    biggestDay,
+  };
+}
+
+// Everyone's minutes in a year, for "you are in the top X%". Same dating rule as isDated, in SQL:
+// count-based TV Time rows never count; other import rows count only if stamped before the first import.
+const RANK_SQL = `
+  with fi as (select user_id, min(created_at) as f from import_jobs group by user_id)
+  select we.user_id, sum(coalesce(s.avg_episode_runtime, 42))::float as minutes
+    from watched_episodes we
+    join episodes e on e.id = we.episode_id
+    join shows s on s.id = e.show_id
+    left join fi on fi.user_id = we.user_id
+   where we.watched_at >= $1 and we.watched_at < $2
+     and coalesce(we.source, '') <> 'import_tvtime'
+     and not (coalesce(we.source, '') like 'import%' and fi.f is not null and we.watched_at >= fi.f - interval '1 hour')
+   group by we.user_id`;
+
+function topPercent(allMinutes, mine) {
+  const list = allMinutes.filter((m) => m > 0);
+  if (!mine || !list.length) return null;
+  const above = list.filter((m) => m > mine).length;
+  return { percent: Math.max(1, Math.ceil(((above + 1) / list.length) * 100)), users: list.length };
+}
+
 // "My month" share card: totals for one calendar month (UTC), top shows by time watched.
 const MONTH_TOP = 9;
 function buildMonth({ eps, movies, firstImport }, year, month) {
@@ -223,4 +323,4 @@ function buildMonth({ eps, movies, firstImport }, year, month) {
   };
 }
 
-module.exports = { buildOverview, buildYear, buildMonth, isDated };
+module.exports = { buildOverview, buildYear, buildMonth, buildRewind, topPercent, RANK_SQL, isDated };
