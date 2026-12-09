@@ -4,6 +4,7 @@ const DAY = 86400000;
 
 function isDated(row, firstImport) {
   if (!row.watched_at) return false;
+  if (new Date(row.watched_at).getUTCFullYear() < 1980) return false; // epoch-zero junk from imports
   if (row.source === "import_tvtime") return false; // count-based: no real dates
   if (firstImport && String(row.source || "").startsWith("import")) {
     // stamped "now" by the importer when the file had no date

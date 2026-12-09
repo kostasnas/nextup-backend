@@ -218,7 +218,10 @@ function parseIntOrNull(val) {
 function parseDateOrNull(val) {
   if (!val) return null;
   const d = new Date(val);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  if (Number.isNaN(d.getTime())) return null;
+  // Empty/zero values in some exports parse to 1970 — treat as no date.
+  if (d.getUTCFullYear() < 1980) return null;
+  return d.toISOString();
 }
 
 module.exports = { parseGdprExport, parseCsvFile };
