@@ -211,11 +211,17 @@ async function syncAllTraktUsers(supabase) {
 
   const results = [];
   for (const connection of connections || []) {
+    // Marked broken earlier: retrying can't work until the person reconnects (which clears it).
+    if (connection.broken_at) continue;
     try {
       const result = await syncUserTrakt(supabase, connection);
       results.push({ userId: connection.user_id, ok: true, ...result });
     } catch (e) {
       console.error(`Trakt sync failed for user ${connection.user_id}:`, e.message);
+      if (e.code === "TRAKT_REVOKED") {
+        await supabase.from("trakt_connections").update({ broken_at: new Date().toISOString() })
+          .eq("user_id", connection.user_id).then(() => {}, () => {});
+      }
       results.push({ userId: connection.user_id, ok: false, error: e.message });
     }
   }

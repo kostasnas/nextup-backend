@@ -120,6 +120,9 @@ async function handleCallback(supabase, code, state) {
     expires_at: expiresAt,
   });
   if (upsertErr) throw upsertErr;
+  // A reconnect clears an earlier "connection stopped" mark. Own update: before
+  // migrations/trakt_broken_at.sql the column doesn't exist and this just fails quietly.
+  await supabase.from("trakt_connections").update({ broken_at: null }).eq("user_id", stateRow.user_id).then(() => {}, () => {});
 
   // One-time use — delete it regardless of outcome above succeeding,
   // same spirit as the rest of this flow being as short-lived as
@@ -159,7 +162,11 @@ async function refreshTokenIfNeeded(supabase, connection) {
   });
   if (!res.ok) {
     const bodyText = await res.text().catch(() => "");
-    throw new Error(`Trakt token refresh failed (${res.status}): ${bodyText}`);
+    const err = new Error(`Trakt token refresh failed (${res.status}): ${bodyText}`);
+    // invalid_grant = the refresh token is gone for good (the person revoked Scenera on Trakt, or
+    // the Trakt session ended). Retrying can never work; traktSync marks the connection broken.
+    if ((res.status === 400 || res.status === 401) && /invalid_grant/.test(bodyText)) err.code = "TRAKT_REVOKED";
+    throw err;
   }
   const tokens = await res.json();
   const expiresAt = new Date(Date.now() + tokens.expires_in * 1000).toISOString();
@@ -183,11 +190,16 @@ async function disconnectTrakt(supabase, userId) {
 async function getTraktStatus(supabase, userId) {
   const { data, error } = await supabase
     .from("trakt_connections")
-    .select("connected_at, last_synced_at")
+    .select("*") // "*" so a missing broken_at column (migration not run yet) can't break this
     .eq("user_id", userId)
     .maybeSingle();
   if (error) throw error;
-  return { connected: !!data, connectedAt: data?.connected_at || null, lastSyncedAt: data?.last_synced_at || null };
+  return {
+    connected: !!data,
+    connectedAt: data?.connected_at || null,
+    lastSyncedAt: data?.last_synced_at || null,
+    broken: !!data?.broken_at, // Trakt refused our refresh token; the person has to reconnect
+  };
 }
 
 module.exports = { createConnectUrl, handleCallback, refreshTokenIfNeeded, disconnectTrakt, getTraktStatus, getClientId };
