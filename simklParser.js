@@ -75,6 +75,9 @@ function parseSimklExport(files) {
     shows.push({
       title,
       match: { status: "matched", tmdbId, posterPath: null, confidence: 1, candidates: [] },
+      // Simkl's TMDB id can point at an entry TMDB has since deleted or merged (404). These let
+      // the import find the show again (see resolveStaleSimklIds in server.js).
+      altIds: { imdb: entry.show?.ids?.imdb || null, tvdb: parseIntOrNull(entry.show?.ids?.tvdb) },
       episodesSeenCount,
       isFavorited: false,
       isFollowed: !ARCHIVED_STATUSES.has(status),

@@ -17,7 +17,7 @@ const { parseTraktExport } = require("./traktParser");
 const { parseLetterboxdExport } = require("./letterboxdParser");
 const { reportImportIssue } = require("./importAlert");
 const { parseImdbRatingsExport } = require("./imdbParser");
-const { matchShows, matchShow, searchShow, searchMovie, matchMovie, matchMovieStrict, findByImdbId } = require("./tmdbMatcher");
+const { matchShows, matchShow, searchShow, searchMovie, matchMovie, matchMovieStrict, findByImdbId, findShowByTvdbId, getShowDetails } = require("./tmdbMatcher");
 const { syncShowProgress, fetchAllEpisodes, cacheEpisodes, fetchShowMeta, fetchSeasonList } = require("./episodeSync");
 const { getOrCreateInviteCode, findInviterByCode } = require("./invites");
 const { sendFriendRequest, listFriends, acceptFriendRequest, declineFriendRequest, removeFriend, getFriendFavorites, getFriendWatching } = require("./friends");
@@ -1776,6 +1776,36 @@ app.post("/import/movie-paradise-zip", requireAuth, uploadZip.single("export_zip
 // an aggregate count — episodeLog comes through null for those, and
 // upsertShowProgress/syncShowProgress already know to fall back to
 // the count-based fill-in in that case (same as every other source).
+// Simkl sometimes still carries a TMDB id that TMDB has deleted or merged into another entry, so
+// that show came over with no episodes (TMDB 404 on every sync). Before importing, check the ids we
+// haven't synced successfully before, and swap a dead one for the show found by its TVDB or IMDb id.
+async function resolveStaleSimklIds(shows) {
+  const ids = [...new Set(shows.map((s) => s.match.tmdbId))];
+  const known = new Set();
+  for (let i = 0; i < ids.length; i += 300) {
+    const { data } = await supabase.from("shows").select("tmdb_id").in("tmdb_id", ids.slice(i, i + 300)).not("episodes_synced_at", "is", null);
+    for (const r of data || []) known.add(r.tmdb_id);
+  }
+  let fixed = 0;
+  await forEachConcurrent(shows.filter((s) => !known.has(s.match.tmdbId)), 8, async (show) => {
+    try {
+      await getShowDetails(show.match.tmdbId);
+      return; // still there
+    } catch (e) {
+      if (!/\b404\b/.test(e.message)) return; // a network hiccup, not a dead id: leave it to the normal retry
+    }
+    let hit = show.altIds?.tvdb ? await findShowByTvdbId(show.altIds.tvdb) : null;
+    if (!hit && show.altIds?.imdb) hit = await findByImdbId(show.altIds.imdb).then((r) => r.tv).catch(() => null);
+    if (hit?.id && hit.id !== show.match.tmdbId) {
+      console.log(`Simkl import: tmdb_id ${show.match.tmdbId} is gone, using ${hit.id} for "${show.title}"`);
+      show.match.tmdbId = hit.id;
+      if (hit.poster_path) show.match.posterPath = hit.poster_path;
+      fixed++;
+    }
+  });
+  return fixed;
+}
+
 async function processSimklImport(userId, files) {
   const { shows, movies, stats } = parseSimklExport(files);
   if (stats.error) {
@@ -1789,6 +1819,7 @@ async function processSimklImport(userId, files) {
   );
 
   await assertNoImportRunning(userId);
+  await resolveStaleSimklIds(shows).catch((e) => console.error("Simkl id check failed:", e.message));
   const { data: job, error: jobError } = await supabase
     .from("import_jobs")
     .insert({ user_id: userId, source: "simkl", status: "matching", total_records: stats.totalShows })
