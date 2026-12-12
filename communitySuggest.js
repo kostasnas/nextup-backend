@@ -89,7 +89,10 @@ async function withSuggesters(items) {
   try {
     const { rows } = await getPool().query(
       `select distinct on (c.suggestion_id) c.suggestion_id, c.user_id,
-              coalesce(nullif(u.raw_user_meta_data->>'display_name', ''), p.username, 'Someone') as name,
+              coalesce(nullif(u.raw_user_meta_data->>'display_name', ''), p.username,
+                -- Google sign-ins that never set a name: first name only, from the Google account
+                nullif(split_part(trim(coalesce(u.raw_user_meta_data->>'full_name', u.raw_user_meta_data->>'name', '')), ' ', 1), ''),
+                'Someone') as name,
               u.raw_user_meta_data->>'avatar_url' as avatar_url,
               case when s.kind = 'tv'
                 then (select w.rating from user_watchlist w join shows sh on sh.id = w.show_id where w.user_id = c.user_id and sh.tmdb_id = s.tmdb_id limit 1)
