@@ -126,7 +126,7 @@ async function renderWeeklyPost(lang = "en") {
   const list = await getList(lang);
   const shows = list.shows.slice(0, 9);
   if (shows.length < 9) throw new Error(`Only ${shows.length} shows had activity in the last 7 days — need 9.`);
-  const [posters, ended] = await Promise.all([Promise.all(shows.map((s) => posterDataUri(s.poster_path))), endedInTop5(shows)]);
+  const [posters, ended] = await Promise.all([Promise.all(shows.map((s) => posterDataUri(s.poster_path))), endedInTop5(shows, lang)]);
   const png = new Resvg(buildSvg(posters, lang), {
     font: { fontFiles: FONT_FILES, loadSystemFonts: false, defaultFontFamily: "DM Sans" },
   }).render().asPng();
@@ -136,14 +136,19 @@ async function renderWeeklyPost(lang = "en") {
 }
 
 // Titles in the top 5 of shows that finished long ago: TMDB status Ended/Canceled AND last episode aired
-// 2+ years ago (a show that ended last year is no surprise). Any TMDB problem = left out.
-async function endedInTop5(shows) {
+// 2+ years ago (a show that ended last year is no surprise), and only well-known shows (TMDB vote
+// count >= MIN_VOTES), so an obscure title never becomes the "surprise". For Portuguese the title is
+// the pt-BR one from TMDB. Any TMDB problem = left out.
+const MIN_VOTES = 2000;
+async function endedInTop5(shows, lang = "en") {
   const { tmdbFetch } = require("./episodeSync");
   const cutoff = new Date(Date.now() - 2 * 365 * 86400000).toISOString().slice(0, 10);
-  const res = await Promise.all(shows.slice(0, 5).map((s) => tmdbFetch(`/tv/${s.tmdb_id}`).catch(() => null)));
+  const q = lang === "pt" ? "?language=pt-BR" : "";
+  const res = await Promise.all(shows.slice(0, 5).map((s) => tmdbFetch(`/tv/${s.tmdb_id}${q}`).catch(() => null)));
   return shows.slice(0, 5)
-    .filter((s, i) => res[i] && (res[i].status === "Ended" || res[i].status === "Canceled") && res[i].last_air_date && res[i].last_air_date < cutoff)
-    .map((s) => s.title).slice(0, 2);
+    .map((s, i) => ({ s, d: res[i] }))
+    .filter(({ d }) => d && (d.status === "Ended" || d.status === "Canceled") && d.last_air_date && d.last_air_date < cutoff && (d.vote_count || 0) >= MIN_VOTES)
+    .map(({ s, d }) => (lang === "pt" && d.name ? d.name : s.title)).slice(0, 2);
 }
 
 function captions(lang, ended) {
