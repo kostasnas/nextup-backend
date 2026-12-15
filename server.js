@@ -3789,6 +3789,34 @@ const weeklyPostNotifyHandler = asyncHandler(async (req, res) => {
 app.get("/admin/weekly-post/notify", weeklyPostNotifyHandler);
 app.post("/admin/weekly-post/notify", weeklyPostNotifyHandler);
 
+// Season-finale posts (see finalePost.js). Page + PNG (?tmdb=<id>&lang=en|pt) + a daily evening cron
+// (/notify, e.g. 20:00 Athens) that pushes the developer only when a finale's post time falls in the next 24 h.
+app.get("/admin/finale-post", asyncHandler(async (req, res) => {
+  if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
+  res.set("Cache-Control", "no-store").type("html").send(await require("./finalePost").renderAdminPage(String(req.query.secret || "")));
+}));
+app.get("/admin/finale-post.png", asyncHandler(async (req, res) => {
+  if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
+  const png = await require("./finalePost").renderFinalePng(String(req.query.tmdb || ""), String(req.query.lang || "en"));
+  res.set("Cache-Control", "no-store").type("png").send(png);
+}));
+const finalePostNotifyHandler = asyncHandler(async (req, res) => {
+  if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
+  const fp = require("./finalePost");
+  const list = await fp.finalesForTonight();
+  const sent = [];
+  for (const f of list) {
+    const when = f.postAt ? `post at ${fp.athens(f.postAt)} (Athens)` : `aired ${f.airDate}, time unknown`;
+    const body = `${f.title} S${f.season} finale — ${when}. Open the finale-post admin page.`;
+    await sendPushToUser(supabase, ADMIN_USER_ID, { title: "Finale post", body }).catch((e) => console.error("Finale push failed:", e.message));
+    createNotification(supabase, ADMIN_USER_ID, { type: "feedback", title: "Finale post", body }).catch(() => {});
+    sent.push(body);
+  }
+  res.json({ ok: true, sent });
+});
+app.get("/admin/finale-post/notify", finalePostNotifyHandler);
+app.post("/admin/finale-post/notify", finalePostNotifyHandler);
+
 app.get("/notifications/send-daily-upcoming", dailyMaintenanceHandler);
 app.post("/notifications/send-daily-upcoming", dailyMaintenanceHandler);
 

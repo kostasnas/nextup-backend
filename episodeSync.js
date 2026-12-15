@@ -218,4 +218,4 @@ async function syncShowProgress(supabase, { userId, showRowId, tmdbId, episodesS
   return { totalEpisodes: cached.length, markedCount, showStatus };
 }
 
-module.exports = { fetchSeasonList, fetchShowMeta, fetchAllEpisodes, cacheEpisodes, markProgress, syncShowProgress };
+module.exports = { tmdbFetch, fetchSeasonList, fetchShowMeta, fetchAllEpisodes, cacheEpisodes, markProgress, syncShowProgress };
