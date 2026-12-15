@@ -135,11 +135,15 @@ async function renderWeeklyPost(lang = "en") {
   return out;
 }
 
-// Titles in the top 5 whose show has finished (TMDB status Ended/Canceled). Any TMDB problem = left out.
+// Titles in the top 5 of shows that finished long ago: TMDB status Ended/Canceled AND last episode aired
+// 2+ years ago (a show that ended last year is no surprise). Any TMDB problem = left out.
 async function endedInTop5(shows) {
   const { tmdbFetch } = require("./episodeSync");
-  const res = await Promise.all(shows.slice(0, 5).map((s) => tmdbFetch(`/tv/${s.tmdb_id}`).then((d) => d.status, () => null)));
-  return shows.slice(0, 5).filter((s, i) => res[i] === "Ended" || res[i] === "Canceled").map((s) => s.title).slice(0, 2);
+  const cutoff = new Date(Date.now() - 2 * 365 * 86400000).toISOString().slice(0, 10);
+  const res = await Promise.all(shows.slice(0, 5).map((s) => tmdbFetch(`/tv/${s.tmdb_id}`).catch(() => null)));
+  return shows.slice(0, 5)
+    .filter((s, i) => res[i] && (res[i].status === "Ended" || res[i].status === "Canceled") && res[i].last_air_date && res[i].last_air_date < cutoff)
+    .map((s) => s.title).slice(0, 2);
 }
 
 function captions(lang, ended) {

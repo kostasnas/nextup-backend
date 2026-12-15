@@ -3764,9 +3764,10 @@ app.get("/admin/soundtrack-set", asyncHandler(async (req, res) => {
 // /admin routes, in the header or ?secret=. The page holds the images and ready captions; the PNG
 // route serves one image (?lang=en|pt). /notify is for cron-job.org on Tuesday morning: it renders
 // the English image (so a failure shows up then) and sends the developer a push + inbox line.
+const ADMIN_PAGE_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; script-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 app.get("/admin/weekly-post", asyncHandler(async (req, res) => {
   if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
-  res.set("Cache-Control", "no-store").type("html").send(await require("./weeklyPost").renderAdminPage(String(req.query.secret || "")));
+  res.set({ "Cache-Control": "no-store", "Content-Security-Policy": ADMIN_PAGE_CSP }).type("html").send(await require("./weeklyPost").renderAdminPage(String(req.query.secret || "")));
 }));
 app.get("/admin/weekly-post.png", asyncHandler(async (req, res) => {
   if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
@@ -3793,7 +3794,7 @@ app.post("/admin/weekly-post/notify", weeklyPostNotifyHandler);
 // (/notify, e.g. 20:00 Athens) that pushes the developer only when a finale's post time falls in the next 24 h.
 app.get("/admin/finale-post", asyncHandler(async (req, res) => {
   if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
-  res.set("Cache-Control", "no-store").type("html").send(await require("./finalePost").renderAdminPage(String(req.query.secret || "")));
+  res.set({ "Cache-Control": "no-store", "Content-Security-Policy": ADMIN_PAGE_CSP }).type("html").send(await require("./finalePost").renderAdminPage(String(req.query.secret || "")));
 }));
 app.get("/admin/finale-post.png", asyncHandler(async (req, res) => {
   if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
