@@ -3760,6 +3760,35 @@ app.get("/admin/soundtrack-set", asyncHandler(async (req, res) => {
   res.json({ pinned: await require("./soundtracks").pinAlbums(titles, Number.isInteger(year) ? year : null, ids) });
 }));
 
+// Weekly "what people on my app are watching" post (see weeklyPost.js). Same secret as the other
+// /admin routes, in the header or ?secret=. The page holds the images and ready captions; the PNG
+// route serves one image (?lang=en|pt). /notify is for cron-job.org on Tuesday morning: it renders
+// the English image (so a failure shows up then) and sends the developer a push + inbox line.
+app.get("/admin/weekly-post", asyncHandler(async (req, res) => {
+  if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
+  res.set("Cache-Control", "no-store").type("html").send(await require("./weeklyPost").renderAdminPage(String(req.query.secret || "")));
+}));
+app.get("/admin/weekly-post.png", asyncHandler(async (req, res) => {
+  if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
+  const { png } = await require("./weeklyPost").renderWeeklyPost(String(req.query.lang || "en"));
+  res.set("Cache-Control", "no-store").type("png").send(png);
+}));
+const weeklyPostNotifyHandler = asyncHandler(async (req, res) => {
+  if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
+  let body;
+  try {
+    const { list } = await require("./weeklyPost").renderWeeklyPost("en");
+    body = `#1 this week: ${list.shows[0].title}. Open the weekly-post admin page.`;
+  } catch (e) {
+    body = `Weekly post failed: ${e.message}`.slice(0, 200);
+  }
+  await sendPushToUser(supabase, ADMIN_USER_ID, { title: "Weekly post is ready", body }).catch((e) => console.error("Weekly post push failed:", e.message));
+  createNotification(supabase, ADMIN_USER_ID, { type: "feedback", title: "Weekly post is ready", body }).catch(() => {});
+  res.json({ ok: true, body });
+});
+app.get("/admin/weekly-post/notify", weeklyPostNotifyHandler);
+app.post("/admin/weekly-post/notify", weeklyPostNotifyHandler);
+
 app.get("/notifications/send-daily-upcoming", dailyMaintenanceHandler);
 app.post("/notifications/send-daily-upcoming", dailyMaintenanceHandler);
 
