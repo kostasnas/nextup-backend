@@ -41,6 +41,10 @@ async function readUser(userId) {
     `select u.id,
             u.raw_user_meta_data->>'display_name' as display_name,
             u.raw_user_meta_data->>'avatar_url' as avatar_url,
+            u.raw_user_meta_data->>'cover_url' as cover_url,
+            u.raw_user_meta_data->'cover_position_x' as cover_x,
+            u.raw_user_meta_data->'cover_position_y' as cover_y,
+            u.raw_user_meta_data->'profile_style' as profile_style,
             (u.raw_user_meta_data->>'pioneer_number')::int as pioneer_number,
             (u.raw_user_meta_data->>'public_profile') = 'true' as is_public,
             u.created_at,
@@ -51,6 +55,32 @@ async function readUser(userId) {
     [userId]
   );
   return rows[0] || null;
+}
+
+// The personal look of a profile (bio, mood, links, theme, name font, one song), as the app saves it in the
+// user's metadata. Metadata can be written by the user directly, so only known keys and safe values go out.
+const STYLE_THEMES = ["default", "rose", "violet", "sky", "amber", "sand"];
+const STYLE_FONTS = ["default", "script", "bold", "serif"];
+const STYLE_LINKS = ["instagram", "tiktok", "x", "threads"];
+function publicStyle(raw) {
+  const s = raw && typeof raw === "object" ? raw : {};
+  const clip = (v, n) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
+  const links = {};
+  for (const k of STYLE_LINKS) {
+    const h = typeof s.links?.[k] === "string" ? s.links[k].trim() : "";
+    if (/^[A-Za-z0-9._]{1,30}$/.test(h)) links[k] = h;
+  }
+  const song = s.song && typeof s.song === "object" && Number.isFinite(Number(s.song.trackId)) && clip(s.song.title, 120)
+    ? { trackId: Number(s.song.trackId), title: clip(s.song.title, 120), artist: clip(s.song.artist, 120), from: clip(s.song.from, 120) }
+    : null;
+  return {
+    bio: clip(s.bio, 120),
+    mood: clip(s.mood, 32),
+    theme: STYLE_THEMES.includes(s.theme) ? s.theme : "default",
+    font: STYLE_FONTS.includes(s.font) ? s.font : "default",
+    links,
+    song,
+  };
 }
 
 function shortName(u) {
@@ -94,6 +124,10 @@ async function getPublicProfile(viewerId, targetId) {
     id: u.id,
     name: shortName(u),
     avatarUrl: u.avatar_url || null,
+    coverUrl: typeof u.cover_url === "string" && /^https:\/\//.test(u.cover_url) ? u.cover_url : null,
+    coverX: Number.isFinite(Number(u.cover_x)) ? Number(u.cover_x) : 50,
+    coverY: Number.isFinite(Number(u.cover_y)) ? Number(u.cover_y) : 50,
+    style: publicStyle(u.profile_style),
     username: u.username || null,
     isPublic: !!u.is_public,
     ticket: tier ? { number: u.pioneer_number, tier, joined: u.created_at } : null,
