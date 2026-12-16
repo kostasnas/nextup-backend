@@ -62,6 +62,7 @@ async function readUser(userId) {
 const STYLE_THEMES = ["default", "rose", "violet", "sky", "amber", "sand"];
 const STYLE_FONTS = ["default", "script", "bold", "serif"];
 const STYLE_LINKS = ["instagram", "tiktok", "x", "threads"];
+const STYLE_BGS = ["none", "color", "aurora", "sunset", "neon", "stars", "noir", "cover", "plain"];
 function publicStyle(raw) {
   const s = raw && typeof raw === "object" ? raw : {};
   const clip = (v, n) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
@@ -78,6 +79,7 @@ function publicStyle(raw) {
     mood: clip(s.mood, 32),
     theme: STYLE_THEMES.includes(s.theme) ? s.theme : "default",
     font: STYLE_FONTS.includes(s.font) ? s.font : "default",
+    bg: STYLE_BGS.includes(s.bg) ? s.bg : (STYLE_THEMES.includes(s.theme) && s.theme !== "default" ? "color" : "none"),
     links,
     song,
   };
