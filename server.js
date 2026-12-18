@@ -993,8 +993,10 @@ app.delete("/comments/:id", requireAuth, asyncHandler(async (req, res) => {
 }));
 
 // "Did you mean": the app asks this only after a title search (and its own spelling variants) found nothing.
-const searchFixLimiter = rateLimit({ windowMs: 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => req.userId || req.ip, message: { error: "Too many searches, try again in a minute" } });
-app.get("/search/fix", requireAuth, searchFixLimiter, asyncHandler(async (req, res) => {
+// Open to visitors without an account too (the landing-page search), so the limits go by IP.
+const searchFixLimiter = rateLimit({ windowMs: 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, message: { error: "Too many searches, try again in a minute" } });
+const searchFixDailyLimiter = rateLimit({ windowMs: 24 * 60 * 60 * 1000, max: 100, standardHeaders: false, legacyHeaders: false, message: { error: "Too many searches today" } });
+app.get("/search/fix", searchFixDailyLimiter, searchFixLimiter, asyncHandler(async (req, res) => {
   try {
     res.json({ title: await fixTitle(req.query.q, req.query.kind) });
   } catch (e) {
