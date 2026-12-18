@@ -24,6 +24,7 @@ const { sendFriendRequest, listFriends, acceptFriendRequest, declineFriendReques
 const { sendMessage, getMessages, deleteMessage, markDelivered } = require("./messages");
 const { getComments, getCommentCountsForShow, addComment, deleteComment, toggleCommentLike, getEpisodeContext, getMovieComments, addMovieComment, getMovieContext, getMovieCommentCount } = require("./episodeComments");
 const { translateComment } = require("./commentTranslate");
+const { fixTitle } = require("./searchFix");
 const { forEachConcurrent } = require("./concurrency");
 const MOVIE_IMPORT_CONCURRENCY = 12;
 const { getMovieWatchlist, setMovieStatus, updateMovieEntry, removeMovie } = require("./movies");
@@ -989,6 +990,17 @@ app.post("/movies/:tmdbId/comments", requireAuth, asyncHandler(async (req, res) 
 app.delete("/comments/:id", requireAuth, asyncHandler(async (req, res) => {
   const result = await deleteComment(supabase, req.params.id, req.userId);
   res.json(result);
+}));
+
+// "Did you mean": the app asks this only after a title search (and its own spelling variants) found nothing.
+const searchFixLimiter = rateLimit({ windowMs: 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => req.userId || req.ip, message: { error: "Too many searches, try again in a minute" } });
+app.get("/search/fix", requireAuth, searchFixLimiter, asyncHandler(async (req, res) => {
+  try {
+    res.json({ title: await fixTitle(req.query.q, req.query.kind) });
+  } catch (e) {
+    console.warn("search fix failed:", e.message);
+    res.json({ title: null });
+  }
 }));
 
 // "Translate" button on a Scenera comment: ?lang=<the reader's app language>. Cached per comment + language.
