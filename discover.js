@@ -292,7 +292,7 @@ async function getGenres() {
 /**
  * A cast/crew member's profile for the "tap an actor" card on Show
  * Detail — photo, biography and their known-for filmography (movies
- * and TV combined, sorted by popularity). A person's bio/filmography
+ * and TV combined, biggest roles first). A person's bio/filmography
  * changes rarely, so this is cached like everything else here.
  */
 async function getPersonDetails(personId) {
@@ -302,9 +302,34 @@ async function getPersonDetails(personId) {
 
   const data = await tmdbGet(`/person/${personId}?append_to_response=combined_credits`);
 
-  const credits = (data.combined_credits?.cast || [])
-    .filter((c) => c.poster_path) // drop credits with no artwork — nothing useful to show
-    .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))
+  // "Known for" = the roles they're actually known for, not the most popular titles they ever
+  // passed through. Sorting by popularity alone put one-episode guest spots (Seinfeld, ER) ahead
+  // of a lead role, so each credit is weighted by how big the part was: episode count for TV,
+  // billing order for movies. Talk/news shows and playing themselves don't count as roles.
+  const SELF = /^(self|himself|herself|themselves|narrator \(voice\))\b/i;
+  const merged = new Map(); // same show can appear once per character
+  for (const c of data.combined_credits?.cast || []) {
+    if (!c.poster_path) continue; // drop credits with no artwork — nothing useful to show
+    if ((c.genre_ids || []).some((g) => g === 10767 || g === 10763)) continue; // talk / news
+    if (SELF.test(c.character || "")) continue;
+    const key = `${c.media_type}-${c.id}`;
+    const prev = merged.get(key);
+    if (prev) {
+      prev.episode_count = (prev.episode_count || 0) + (c.episode_count || 0);
+      if (c.order != null && (prev.order == null || c.order < prev.order)) prev.order = c.order;
+    } else merged.set(key, { ...c });
+  }
+  const roleWeight = (c) => {
+    if (c.media_type === "tv") {
+      const n = c.episode_count || 0;
+      return n >= 10 ? 1 : n >= 4 ? 0.6 : 0.15;
+    }
+    if (c.order == null) return 0.4;
+    return c.order <= 2 ? 1 : c.order <= 6 ? 0.6 : 0.25;
+  };
+  const score = (c) => roleWeight(c) * (1 + Math.log10(1 + (c.popularity || 0)));
+  const credits = [...merged.values()]
+    .sort((a, b) => score(b) - score(a))
     .slice(0, 20)
     .map((c) => ({
       id: c.id,
