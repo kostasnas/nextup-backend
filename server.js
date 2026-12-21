@@ -3845,8 +3845,8 @@ const engagementNudgeHandler = asyncHandler(async (req, res) => {
   if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
     return res.status(401).json({ error: "Unauthorized" });
   }
-  const result = await sendDailyEngagementNudge(supabase, { dry: req.query.dry === "1" });
-  res.json(result);
+  // Replaced by the hourly /notifications/nudges job (nudges.js); kept so an old cron entry does no harm.
+  res.json({ replacedBy: "/notifications/nudges", sent: 0 });
 });
 
 // "Day two" nudge for brand-new accounts: people who signed up 24-48 hours
@@ -3859,11 +3859,38 @@ const dayTwoNudgeHandler = asyncHandler(async (req, res) => {
   if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
     return res.status(401).json({ error: "Unauthorized" });
   }
-  const result = await sendDayTwoNudge(supabase, { dry: req.query.dry === "1" });
-  res.json(result);
+  // Replaced by the hourly /notifications/nudges job (nudges.js); kept so an old cron entry does no harm.
+  res.json({ replacedBy: "/notifications/nudges", sent: 0 });
 });
 app.get("/notifications/send-day-two-nudge", dayTwoNudgeHandler);
 app.post("/notifications/send-day-two-nudge", dayTwoNudgeHandler);
+
+// Evening and "away" reminders (nudges.js). Meant for an HOURLY cron job: each run handles the
+// people for whom it is 21:00 locally. ?dry=1 lists who would get what without sending;
+// &hour=N pretends it is N o'clock everywhere (to test with dry=1).
+const { runNudges } = require("./nudges");
+const nudgesHandler = asyncHandler(async (req, res) => {
+  const providedSecret = req.headers["x-cron-secret"];
+  if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  const hour = req.query.hour !== undefined ? Number(req.query.hour) : undefined;
+  res.json(await runNudges(supabase, { dry: req.query.dry === "1", hour: Number.isInteger(hour) ? hour : undefined }));
+});
+app.get("/notifications/nudges", nudgesHandler);
+app.post("/notifications/nudges", nudgesHandler);
+
+// Sends one reminder of the given kind (evening, away2, away5, away10) to one person now, to see it
+// on a real phone. Body: { "testUserId": "<uuid>", "kind": "away5" }. Logged like a real one.
+app.post("/admin/nudge-test", asyncHandler(async (req, res) => {
+  const providedSecret = req.headers["x-cron-secret"];
+  if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  const { testUserId, kind } = req.body || {};
+  if (!testUserId || !["evening", "away2", "away5", "away10"].includes(kind)) return res.status(400).json({ error: "testUserId and kind (evening, away2, away5, away10) are required" });
+  res.json(await runNudges(supabase, { testUserId, kind }));
+}));
 
 // One-off catch-up: everyone who signed up in the last `days` days (default
 // 10) and has not opened the app in the last 24 hours gets the first nudge

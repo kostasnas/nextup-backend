@@ -448,4 +448,4 @@ async function sendPushToUser(supabase, userId, { title, body, imageUrl, data })
   }
 }
 
-module.exports = { sendDailyUpcomingNotifications, checkUpcomingPremieres, sendDailyEngagementNudge, sendDayTwoNudge, sendNewUserCatchUp, sendPushToUser, ensureInitialized, pruneDeadTokens };
+module.exports = { sendToTokens, sendDailyUpcomingNotifications, checkUpcomingPremieres, sendDailyEngagementNudge, sendDayTwoNudge, sendNewUserCatchUp, sendPushToUser, ensureInitialized, pruneDeadTokens };
