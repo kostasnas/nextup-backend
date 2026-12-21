@@ -3714,15 +3714,52 @@ const { reconcileWatchingStatuses } = require("./statusReconciliation");
 // a day by an external scheduler (e.g. cron-job.org), not by the app
 // or by end users. Registered for both GET and POST since some free
 // cron services only support GET.
+// Scheduled jobs answer the scheduler at once (202) and do the work afterwards: cron-job.org gives up
+// after 30 s, and the daily job had grown past that, so every run showed as failed. The outcome of each
+// run is logged ("[cron] <name> ...") and kept in memory for /admin/cron-status. ?wait=1 runs it the old
+// way and returns the result (for a manual check). A job that is still running is not started twice.
+const cronRuns = {};
+function runCronJob(name, req, res, work) {
+  if (req.query.wait === "1") {
+    return work().then((result) => res.json(result));
+  }
+  const cur = cronRuns[name];
+  if (cur?.running) return res.status(202).json({ started: false, alreadyRunning: true, since: cur.startedAt });
+  const run = { running: true, startedAt: new Date().toISOString() };
+  cronRuns[name] = run;
+  res.status(202).json({ started: true, job: name });
+  const t0 = Date.now();
+  work()
+    .then((result) => {
+      Object.assign(run, { running: false, ok: true, seconds: Math.round((Date.now() - t0) / 1000), result });
+      console.log(`[cron] ${name} done in ${run.seconds}s:`, JSON.stringify(result).slice(0, 3000));
+    })
+    .catch((e) => {
+      Object.assign(run, { running: false, ok: false, seconds: Math.round((Date.now() - t0) / 1000), error: e.message });
+      console.error(`[cron] ${name} failed after ${run.seconds}s:`, e.message);
+    });
+}
+// Last run of each scheduled job since the server started: /admin/cron-status?secret=...
+app.get("/admin/cron-status", (req, res) => {
+  if (!process.env.CRON_SECRET || (req.headers["x-cron-secret"] || req.query.secret) !== process.env.CRON_SECRET) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  res.json(cronRuns);
+});
+
 const dailyMaintenanceHandler = asyncHandler(async (req, res) => {
   const providedSecret = req.headers["x-cron-secret"];
   if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
     return res.status(401).json({ error: "Unauthorized" });
   }
-  const reconciliation = await reconcileWatchingStatuses(supabase);
-  const dailyResult = await sendDailyUpcomingNotifications(supabase);
-  const premiereResult = await checkUpcomingPremieres(supabase);
-  res.json({ reconciliation, dailyEpisodes: dailyResult, upcomingPremieres: premiereResult });
+  return runCronJob("daily-upcoming", req, res, async () => {
+    // New-episode pushes first: they are what people notice, and a slow or failing reconcile
+    // must not hold them back.
+    const dailyEpisodes = await sendDailyUpcomingNotifications(supabase).catch((e) => ({ error: e.message }));
+    const upcomingPremieres = await checkUpcomingPremieres(supabase).catch((e) => ({ error: e.message }));
+    const reconciliation = await reconcileWatchingStatuses(supabase).catch((e) => ({ error: e.message }));
+    return { dailyEpisodes, upcomingPremieres, reconciliation };
+  });
 });
 // CommsUni connectivity check (admin only, same shared-secret pattern as the cron
 // endpoints). Reads the synthetic mock show; add ?write=1 to also post one test comment
@@ -3790,6 +3827,7 @@ app.get("/admin/weekly-post.png", asyncHandler(async (req, res) => {
 }));
 const weeklyPostNotifyHandler = asyncHandler(async (req, res) => {
   if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
+  return runCronJob("weekly-post-notify", req, res, async () => {
   let body;
   try {
     const { list } = await require("./weeklyPost").renderWeeklyPost("en");
@@ -3799,7 +3837,8 @@ const weeklyPostNotifyHandler = asyncHandler(async (req, res) => {
   }
   await sendPushToUser(supabase, ADMIN_USER_ID, { title: "Weekly post is ready", body }).catch((e) => console.error("Weekly post push failed:", e.message));
   createNotification(supabase, ADMIN_USER_ID, { type: "feedback", title: "Weekly post is ready", body }).catch(() => {});
-  res.json({ ok: true, body });
+  return { ok: true, body };
+  });
 });
 app.get("/admin/weekly-post/notify", weeklyPostNotifyHandler);
 app.post("/admin/weekly-post/notify", weeklyPostNotifyHandler);
@@ -3817,6 +3856,7 @@ app.get("/admin/finale-post.png", asyncHandler(async (req, res) => {
 }));
 const finalePostNotifyHandler = asyncHandler(async (req, res) => {
   if (!adminSecretOk(req)) return res.status(401).json({ error: "Unauthorized" });
+  return runCronJob("finale-post-notify", req, res, async () => {
   const fp = require("./finalePost");
   const list = await fp.finalesForTonight();
   const sent = [];
@@ -3827,7 +3867,8 @@ const finalePostNotifyHandler = asyncHandler(async (req, res) => {
     createNotification(supabase, ADMIN_USER_ID, { type: "feedback", title: "Finale post", body }).catch(() => {});
     sent.push(body);
   }
-  res.json({ ok: true, sent });
+  return { ok: true, sent };
+  });
 });
 app.get("/admin/finale-post/notify", finalePostNotifyHandler);
 app.post("/admin/finale-post/notify", finalePostNotifyHandler);
@@ -3875,7 +3916,9 @@ const nudgesHandler = asyncHandler(async (req, res) => {
     return res.status(401).json({ error: "Unauthorized" });
   }
   const hour = req.query.hour !== undefined ? Number(req.query.hour) : undefined;
-  res.json(await runNudges(supabase, { dry: req.query.dry === "1", hour: Number.isInteger(hour) ? hour : undefined }));
+  const opts = { dry: req.query.dry === "1", hour: Number.isInteger(hour) ? hour : undefined };
+  if (opts.dry) return res.json(await runNudges(supabase, opts)); // a dry run shows its list right away
+  return runCronJob("nudges", req, res, () => runNudges(supabase, opts));
 });
 app.get("/notifications/nudges", nudgesHandler);
 app.post("/notifications/nudges", nudgesHandler);
@@ -3923,8 +3966,7 @@ const traktSyncHandler = asyncHandler(async (req, res) => {
   if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
     return res.status(401).json({ error: "Unauthorized" });
   }
-  const results = await syncAllTraktUsers(supabase);
-  res.json({ results });
+  return runCronJob("trakt-sync", req, res, async () => ({ results: await syncAllTraktUsers(supabase) }));
 });
 app.get("/trakt/sync-all", traktSyncHandler);
 app.post("/trakt/sync-all", traktSyncHandler);
