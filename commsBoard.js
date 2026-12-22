@@ -215,6 +215,54 @@ function mountComms(app, { requireAuth, asyncHandler }) {
     res.set("Cache-Control", "private, no-store");
     res.json({ counts: out });
   }));
+
+  // The "Comments · S1 E8 · 25" button on a show's About tab. Which episode: the latest one this person
+  // has watched (so it can't spoil), or S1E1 when they haven't started (watched: false, the app asks
+  // before opening). count = the shared board's total plus Scenera's own comments.
+  app.get("/comms/shows/:tmdbId/comment-entry", requireAuth, asyncHandler(async (req, res) => {
+    if (!/^\d{1,9}$/.test(req.params.tmdbId)) return res.status(400).json({ error: "invalid show" });
+    const tmdbId = Number(req.params.tmdbId);
+    const pool = getPool();
+    let watched = true;
+    let { rows } = await pool.query(
+      `select e.id, e.season_number, e.episode_number from watched_episodes we
+         join episodes e on e.id = we.episode_id join shows s on s.id = e.show_id
+        where s.tmdb_id = $1 and we.user_id = $2 and e.season_number > 0
+        order by e.season_number desc, e.episode_number desc limit 1`,
+      [tmdbId, req.userId]
+    );
+    if (!rows[0]) {
+      watched = false;
+      ({ rows } = await pool.query(
+        `select e.id, e.season_number, e.episode_number from episodes e join shows s on s.id = e.show_id
+          where s.tmdb_id = $1 and e.season_number = 1 and e.episode_number = 1 limit 1`,
+        [tmdbId]
+      ));
+    }
+    const ep = rows[0];
+    res.set("Cache-Control", "private, no-store");
+    if (!ep) return res.json({ episodeId: null });
+    const { rows: own } = await pool.query("select count(*)::int as n from episode_comments where episode_id = $1", [ep.id]).catch(() => ({ rows: [{ n: 0 }] }));
+    let board = 0;
+    if (isConfigured() && process.env.COMMS_ACTOR_SECRET) {
+      try {
+        const tvdbId = await tvdbIdForShow(tmdbId);
+        if (tvdbId) {
+          const key = `${tvdbId}-${ep.season_number}-${ep.episode_number}`;
+          const cached = counts.getEpisode(key);
+          if (cached !== undefined) board = cached;
+          else {
+            const r = await commsRequest(`/entities/episode/tvdb-${tvdbId}-s${ep.season_number}e${ep.episode_number}/comments?limit=1&include=source_counts`, { actorId: actorIdFor(req.userId) });
+            if (r.ok || r.status === 404) {
+              board = r.status === 404 ? 0 : (r.data?.sourceCounts || []).reduce((t, x) => t + (Number(x.count) || 0), 0);
+              counts.setEpisode(key, board);
+            }
+          }
+        }
+      } catch (e) { console.error("Comment entry (board count) failed:", e.message); }
+    }
+    res.json({ episodeId: ep.id, season: ep.season_number, episode: ep.episode_number, watched, count: board + (own[0]?.n || 0) });
+  }));
 }
 
 module.exports = { mountComms, tvdbIdForShow };

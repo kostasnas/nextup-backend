@@ -3911,6 +3911,7 @@ app.post("/notifications/send-day-two-nudge", dayTwoNudgeHandler);
 // &hour=N pretends it is N o'clock everywhere (to test with dry=1).
 const { runNudges } = require("./nudges");
 const { runMovieReleases } = require("./movieReleases");
+const { runImportThanks, importThanksState, markImportThanksSeen } = require("./importThanks");
 const nudgesHandler = asyncHandler(async (req, res) => {
   const providedSecret = req.headers["x-cron-secret"];
   if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
@@ -3922,6 +3923,7 @@ const nudgesHandler = asyncHandler(async (req, res) => {
   const both = async () => ({
     nudges: await runNudges(supabase, opts),
     movies: await runMovieReleases(supabase, { dry: opts.dry, hour: Number.isInteger(hour) ? hour : undefined }).catch((e) => ({ error: e.message })),
+    importThanks: await runImportThanks(supabase, { dry: opts.dry, hour: Number.isInteger(hour) ? hour : undefined }).catch((e) => ({ error: e.message })),
   });
   if (opts.dry) return res.json(await both()); // a dry run shows its list right away
   return runCronJob("nudges", req, res, both);
@@ -3939,6 +3941,26 @@ app.post("/admin/nudge-test", asyncHandler(async (req, res) => {
   const { testUserId, kind } = req.body || {};
   if (!testUserId || !["evening", "away2", "away5", "away10"].includes(kind)) return res.status(400).json({ error: "testUserId and kind (evening, away2, away5, away10) are required" });
   res.json(await runNudges(supabase, { testUserId, kind }));
+}));
+
+// The import thanks (importThanks.js): what the app should show, and that it was shown.
+app.get("/me/import-thanks", requireAuth, asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  res.json(await importThanksState(req.userId));
+}));
+app.post("/me/import-thanks/seen", requireAuth, asyncHandler(async (req, res) => {
+  await markImportThanksSeen(req.userId);
+  res.json({ ok: true });
+}));
+// Sends the import thanks push to one person now (not logged). Body: { "testUserId": "<uuid>" }.
+app.post("/admin/import-thanks-test", asyncHandler(async (req, res) => {
+  const providedSecret = req.headers["x-cron-secret"];
+  if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  const { testUserId } = req.body || {};
+  if (!testUserId) return res.status(400).json({ error: "testUserId is required" });
+  res.json(await runImportThanks(supabase, { testUserId }));
 }));
 
 // Sends the "arrives on streaming tomorrow" push for one movie to one person now, to see it on a phone.
