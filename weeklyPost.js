@@ -1,5 +1,5 @@
 // weeklyPost.js
-// "What people on my app are watching this week": a 3x3 poster grid for Threads/X, built from
+// "What people on Scenera are watching this week": a 3x3 poster grid for Threads/X, built from
 // real app data, plus ready-to-paste captions. Semi-automatic: an external scheduler (cron-job.org,
 // Tuesday morning) calls /admin/weekly-post/notify, the developer gets a push, opens
 // /admin/weekly-post?secret=... and posts the image by hand.
@@ -25,7 +25,7 @@ const PLAY = "https://play.google.com/store/apps/details?id=com.scenera.app&refe
 
 const TEXT = {
   en: {
-    line1: "What people on my app", line2a: "are ", line2b: "watching this week", footer: "· Android & web",
+    line1: "What people on Scenera", line2a: "are ", line2b: "watching this week", footer: "· Android & web",
     sub: "Ranked by how many people logged an episode this week",
     // ended: titles of shows in the top 5 that have finished airing (the "surprise" line), may be empty.
     caption: (ended) => (ended.length ? `${andList(ended, "and")} ${ended.length > 1 ? "are" : "is"} still in the top 5 😅\n` : "") + "What's your #1 right now?",
@@ -34,7 +34,7 @@ const TEXT = {
     replyEl: "Υπάρχει για Android και web 👉 (link)",
   },
   pt: {
-    line1: "O que a galera no meu app", line2a: "está ", line2b: "assistindo esta semana", footer: "· Android e web",
+    line1: "O que a galera no Scenera", line2a: "está ", line2b: "assistindo esta semana", footer: "· Android e web",
     sub: "Ranking por quantas pessoas registraram um episódio esta semana",
     caption: (ended) => (ended.length ? `${andList(ended, "e")} ${ended.length > 1 ? "ainda estão" : "ainda está"} no top 5 😅\n` : "") + "Qual é o seu #1 agora?",
     captionEl: (ended) => (ended.length ? `Το ${andList(ended, "και")} είναι ακόμα στο top 5 😅\n` : "") + "Ποιο είναι το δικό σου #1 αυτή τη στιγμή;",
