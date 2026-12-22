@@ -3910,6 +3910,7 @@ app.post("/notifications/send-day-two-nudge", dayTwoNudgeHandler);
 // people for whom it is 21:00 locally. ?dry=1 lists who would get what without sending;
 // &hour=N pretends it is N o'clock everywhere (to test with dry=1).
 const { runNudges } = require("./nudges");
+const { runMovieReleases } = require("./movieReleases");
 const nudgesHandler = asyncHandler(async (req, res) => {
   const providedSecret = req.headers["x-cron-secret"];
   if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
@@ -3917,8 +3918,13 @@ const nudgesHandler = asyncHandler(async (req, res) => {
   }
   const hour = req.query.hour !== undefined ? Number(req.query.hour) : undefined;
   const opts = { dry: req.query.dry === "1", hour: Number.isInteger(hour) ? hour : undefined };
-  if (opts.dry) return res.json(await runNudges(supabase, opts)); // a dry run shows its list right away
-  return runCronJob("nudges", req, res, () => runNudges(supabase, opts));
+  // Same hourly job also sends the "coming to streaming" movie reminders (movieReleases.js, at 19:00 local).
+  const both = async () => ({
+    nudges: await runNudges(supabase, opts),
+    movies: await runMovieReleases(supabase, { dry: opts.dry, hour: Number.isInteger(hour) ? hour : undefined }).catch((e) => ({ error: e.message })),
+  });
+  if (opts.dry) return res.json(await both()); // a dry run shows its list right away
+  return runCronJob("nudges", req, res, both);
 });
 app.get("/notifications/nudges", nudgesHandler);
 app.post("/notifications/nudges", nudgesHandler);
@@ -3933,6 +3939,18 @@ app.post("/admin/nudge-test", asyncHandler(async (req, res) => {
   const { testUserId, kind } = req.body || {};
   if (!testUserId || !["evening", "away2", "away5", "away10"].includes(kind)) return res.status(400).json({ error: "testUserId and kind (evening, away2, away5, away10) are required" });
   res.json(await runNudges(supabase, { testUserId, kind }));
+}));
+
+// Sends the "arrives on streaming tomorrow" push for one movie to one person now, to see it on a phone.
+// Body: { "testUserId": "<uuid>", "tmdbId": 1170608 }. Logged like a real one.
+app.post("/admin/movie-release-test", asyncHandler(async (req, res) => {
+  const providedSecret = req.headers["x-cron-secret"];
+  if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  const { testUserId, tmdbId } = req.body || {};
+  if (!testUserId || !tmdbId) return res.status(400).json({ error: "testUserId and tmdbId are required" });
+  res.json(await runMovieReleases(supabase, { testUserId, tmdbId }));
 }));
 
 // One-off catch-up: everyone who signed up in the last `days` days (default

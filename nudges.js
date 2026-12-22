@@ -86,6 +86,15 @@ function langOf(language, locale) {
   return "en";
 }
 
+// The person's time zone if it is a valid one, else a guess from the phone language, else London.
+function tzFor(tz, locale) {
+  for (const z of [tz, TZ_BY_LOCALE[locale], "Europe/London"]) {
+    if (!z) continue;
+    try { new Intl.DateTimeFormat("en-GB", { timeZone: z }); return z; } catch { /* unknown zone name */ }
+  }
+  return "UTC";
+}
+
 function localHour(tz, locale) {
   for (const z of [tz, TZ_BY_LOCALE[locale], "Europe/London"]) {
     if (!z) continue;
@@ -187,4 +196,4 @@ async function runNudges(supabase, { dry = false, hour = LOCAL_HOUR, testUserId 
   return { checked: people.length, due: due.length, dry, sent };
 }
 
-module.exports = { runNudges, pickNudge, langOf, localHour };
+module.exports = { runNudges, pickNudge, langOf, localHour, tzFor };
