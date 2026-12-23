@@ -723,6 +723,40 @@ async function albumTracks(albumId) {
   return tracks;
 }
 
+// ---- songs viewers add ("I know this plays in it") ----
+// Search any song by title or artist: Deezer first, iTunes when Deezer finds nothing or can't be reached. Only real
+// tracks can be added, so nobody can type arbitrary text into a title's soundtrack.
+const VIEWER_DAILY_LIMIT = 30;
+async function searchSongs(q) {
+  const out = [];
+  try {
+    const d = await deezer(`/search/track?q=${encodeURIComponent(q)}&limit=15`);
+    for (const t of d.data || []) {
+      if (NOT_WANTED.test(norm(t.title)) || NOT_WANTED.test(norm(t.album?.title))) continue;
+      out.push({
+        id: String(t.id), title: t.title_short || t.title, artist: t.artist?.name || "", duration: t.duration || 0,
+        preview: typeof t.preview === "string" && t.preview.startsWith("https://") ? t.preview : null,
+        album: t.album?.title || "", cover: cleanCover(t.album?.cover_medium) || cleanCover(t.album?.cover) || null,
+      });
+    }
+  } catch { /* falls through to iTunes */ }
+  if (out.length) return out.slice(0, 12);
+  try {
+    const d = await itunes(`/search?media=music&entity=song&limit=15&term=${encodeURIComponent(q)}`);
+    for (const r of d.results || []) {
+      if (!r.trackId) continue;
+      out.push({
+        id: String(r.trackId + ITUNES_OFFSET), title: r.trackName || "", artist: r.artistName || "",
+        duration: Math.round((r.trackTimeMillis || 0) / 1000),
+        preview: typeof r.previewUrl === "string" && r.previewUrl.startsWith("https://") ? r.previewUrl : null,
+        album: r.collectionName || "",
+        cover: typeof r.artworkUrl100 === "string" ? r.artworkUrl100.replace(/\/\d+x\d+bb\./, "/300x300bb.") : null,
+      });
+    }
+  } catch { /* nothing found */ }
+  return out.slice(0, 12);
+}
+
 function shapeSaved(r) {
   return { trackId: String(r.track_id), title: r.track_title, artist: r.track_artist || "", album: r.album_title || "", cover: r.cover_url || null };
 }
@@ -865,6 +899,75 @@ function mountSoundtracks(app, { requireAuth, asyncHandler }) {
     }
     res.set("Cache-Control", "no-store");
     res.json({ titles: [...groups.values()] });
+  }));
+
+  // Search a song to add to a title ("I know it plays in it").
+  app.get("/soundtrack/search", requireAuth, asyncHandler(async (req, res) => {
+    const q = cleanText(req.query.q, 100);
+    if (q.length < 2) return res.json({ tracks: [] });
+    const key = `songsearch:${q.toLowerCase()}`;
+    let tracks = cacheGet(key);
+    if (!tracks) { tracks = await searchSongs(q); cacheSet(key, tracks, 60 * 60 * 1000); }
+    res.json({ tracks });
+  }));
+
+  // Songs viewers added to this title, most added first; mine marks the ones I added.
+  app.get("/soundtrack/viewers", requireAuth, guard(async (req, res) => {
+    const kind = kindOf(req.query.kind);
+    const tmdbId = parseInt(req.query.tmdb_id, 10);
+    if (!kind || !Number.isInteger(tmdbId) || tmdbId <= 0) throw httpError(400, "kind and tmdb_id are required");
+    const { rows } = await getPool().query(
+      `select track_id, max(track_title) as track_title, max(track_artist) as track_artist, max(album_title) as album_title,
+              max(cover_url) as cover_url, count(*)::int as n, bool_or(user_id = $3) as mine, min(created_at) as first_at
+         from soundtrack_viewer_songs where kind = $1 and tmdb_id = $2
+        group by track_id order by n desc, first_at asc limit 50`,
+      [kind, tmdbId, req.userId]
+    );
+    res.json({ tracks: rows.map((r) => ({ ...shapeSaved(r), id: String(r.track_id), count: r.n, mine: r.mine })) });
+  }));
+
+  // Add a song to this title for everyone, and save it to my songs too.
+  app.post("/soundtrack/viewers", requireAuth, guard(async (req, res) => {
+    const b = req.body || {};
+    const kind = kindOf(b.kind);
+    const tmdbId = parseInt(b.tmdb_id, 10);
+    const mediaTitle = cleanText(b.title, 200);
+    const trackId = /^\d{1,13}$/.test(String(b.track?.id ?? "")) ? String(b.track.id) : null;
+    const trackTitle = cleanText(b.track?.title, 200);
+    if (!kind || !Number.isInteger(tmdbId) || tmdbId <= 0 || !mediaTitle || !trackId || !trackTitle) throw httpError(400, "Missing fields");
+    const pool = getPool();
+    const { rows: today } = await pool.query(
+      "select count(*)::int as n from soundtrack_viewer_songs where user_id = $1 and created_at > now() - interval '1 day'",
+      [req.userId]
+    );
+    if (today[0].n >= VIEWER_DAILY_LIMIT) throw httpError(429, `You can add up to ${VIEWER_DAILY_LIMIT} songs a day`);
+    const artist = cleanText(b.track?.artist, 200) || null;
+    const albumTitle = cleanText(b.track?.album, 200) || null;
+    const cover = cleanCover(b.track?.cover);
+    await pool.query(
+      `insert into soundtrack_viewer_songs (kind, tmdb_id, track_id, user_id, track_title, track_artist, album_title, cover_url)
+       values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing`,
+      [kind, tmdbId, trackId, req.userId, trackTitle, artist, albumTitle, cover]
+    );
+    await pool.query(
+      `insert into user_saved_tracks (user_id, kind, tmdb_id, track_id, media_title, poster_path, track_title, track_artist, album_title, cover_url)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (user_id, kind, tmdb_id, track_id) do nothing`,
+      [req.userId, kind, tmdbId, trackId, mediaTitle, cleanPoster(b.poster_path), trackTitle, artist, albumTitle, cover]
+    ).catch(() => {});
+    res.status(201).json({ ok: true });
+  }));
+
+  // Take back a song I added (the developer can remove anyone's).
+  app.delete("/soundtrack/viewers/:kind/:tmdbId/:trackId", requireAuth, guard(async (req, res) => {
+    const kind = kindOf(req.params.kind);
+    const tmdbId = parseInt(req.params.tmdbId, 10);
+    if (!kind || !Number.isInteger(tmdbId) || !/^\d{1,13}$/.test(req.params.trackId)) throw httpError(400, "Bad request");
+    const admin = String(req.userId) === String(process.env.ADMIN_USER_ID || "47d65eeb-e49b-4854-a5e4-64b468541886");
+    await getPool().query(
+      `delete from soundtrack_viewer_songs where kind = $1 and tmdb_id = $2 and track_id = $3 ${admin ? "" : "and user_id = $4"}`,
+      admin ? [kind, tmdbId, req.params.trackId] : [kind, tmdbId, req.params.trackId, req.userId]
+    );
+    res.json({ ok: true });
   }));
 
   app.delete("/soundtrack/saved/:kind/:tmdbId/:trackId", requireAuth, guard(async (req, res) => {
