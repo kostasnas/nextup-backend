@@ -61,8 +61,13 @@ function page(token, meta, lang = "en") {
     else if (h.type === "movie") href = `${SITE}/t/movie/${h.id}`;
     else if (h.type === "install") href = PLAY;
     else if (h.type === "song") { href = "#"; extra = ' data-song="1"'; }
-    const badge = h.type === "song" ? "▶" : h.type === "show" || h.type === "movie" ? "↗" : "";
-    return `<a class="hs" style="${style};--d:${(i * 0.4).toFixed(1)}s" href="${esc(href)}"${extra} aria-label="${esc(T[h.type] || h.type)}" data-i="${i}"><span class="lab">${esc(T[h.type] || "")}</span>${badge ? `<span class="badge">${badge}</span>` : ""}</a>`;
+    // Drawn icons (not ▶ / ↗ characters, which sit off-centre in some fonts). Centred on the right edge of thin rows,
+    // top-right on tall boxes (posters).
+    const PLAY_SVG = '<svg viewBox="0 0 12 12"><path d="M3.5 2.2v7.6L9.8 6z" fill="#fff"/></svg>';
+    const OPEN_SVG = '<svg viewBox="0 0 12 12"><path d="M4 2.5h5.5V8M9.3 2.7 2.7 9.3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    const badge = h.type === "song" ? PLAY_SVG : h.type === "show" || h.type === "movie" ? OPEN_SVG : "";
+    const tall = h.h > h.w * 0.6;
+    return `<a class="hs${tall ? " tall" : ""}" style="${style};--d:${(i * 0.4).toFixed(1)}s" href="${esc(href)}"${extra} aria-label="${esc(T[h.type] || h.type)}" data-i="${i}"><span class="lab">${esc(T[h.type] || "")}</span>${badge ? `<span class="badge">${badge}</span>` : ""}</a>`;
   }).join("");
   const title = esc(meta.title || "My Scenera card");
   const desc = esc(meta.description || "Track your shows and movies on Scenera");
@@ -84,7 +89,9 @@ html,body{margin:0;background:#07060b;color:#f3efe8;font-family:system-ui,-apple
 .hs{position:absolute;border-radius:12px;-webkit-tap-highlight-color:transparent;outline:1.5px dashed rgba(255,255,255,.35);outline-offset:-1px}
 .hs:active,.hs.on{background:rgba(255,255,255,.12);box-shadow:0 0 0 2px rgba(255,255,255,.6)}
 .hs.lit{animation:lit 1.1s ease-in-out}@keyframes lit{30%,70%{background:rgba(255,255,255,.16);box-shadow:0 0 0 3px #fff}}
-.badge{position:absolute;right:6px;top:6px;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.65);color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.badge{position:absolute;right:6px;top:50%;margin-top:-11px;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.7);color:#fff;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.badge svg{display:block;width:12px;height:12px}
+.tall .badge{top:6px;margin-top:0}
 .pulse .badge{animation:bp 2.4s ease-in-out infinite;animation-delay:var(--d,0s)}
 @keyframes bp{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(255,255,255,.55)}50%{transform:scale(1.15);box-shadow:0 0 0 6px rgba(255,255,255,0)}}
 .pulse .hs{animation:op 2.4s ease-in-out infinite;animation-delay:var(--d,0s)}
