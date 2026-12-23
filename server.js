@@ -120,7 +120,8 @@ app.use(rateLimit({
 const PREVIEW_ORIGIN = /^https:\/\/scenera-web-git-[a-z0-9-]+-kostas-projects-76455284\.vercel\.app$/;
 const ALLOWED_ORIGINS = ["https://localhost", "http://localhost:5173", "null", "https://scenera-web.vercel.app", "https://scenera.online", "https://www.scenera.online"];
 
-app.use(express.json());
+// /share-card takes a card picture (a few MB), so it has its own larger body limit (shareCards.js).
+app.use((req, res, next) => (req.path === "/share-card" ? next() : express.json()(req, res, next)));
 
 // Two separate instances since the two import paths have very
 // different realistic sizes. Individual TV Time CSV exports are a
@@ -3329,6 +3330,8 @@ require("./communitySuggest").mountCommunitySuggest(app, { requireAuth, asyncHan
 require("./live").mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser: (...args) => sendPushToUser(...args) }); // sendPushToUser is required further down this file
 // Soundtrack songs of a title + the ones a person saved (needs migrations/user_saved_tracks.sql for saving).
 require("./soundtracks").mountSoundtracks(app, { requireAuth, asyncHandler });
+require("./shareCards").mountShareCards(app, { requireAuth, asyncHandler, express });
+require("./titlePages").mountTitlePages(app, { asyncHandler });
 
 // Real, in-app account deletion — required by Google Play policy
 // alongside the web-based deletion link already in delete-account.html
