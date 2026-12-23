@@ -79,4 +79,12 @@ async function translateComment(commentId, targetCode) {
   return { same, source: out.source, translation: same ? null : out.translation };
 }
 
-module.exports = { translateComment };
+/** Free text (feedback, replies) into a language code: { source, same, translation }. Throws when unavailable. */
+async function translateText(text, targetCode) {
+  const lang = String(targetCode || "en").toLowerCase().slice(0, 2);
+  if (!LANGS[lang]) { const e = new Error("Unsupported language"); e.status = 400; throw e; }
+  if (!process.env.GROQ_API_KEY) { const e = new Error("Translation is not available right now"); e.status = 503; throw e; }
+  return askGroq(String(text || "").slice(0, MAX_CHARS), LANGS[lang]);
+}
+
+module.exports = { translateComment, translateText, LANGS };

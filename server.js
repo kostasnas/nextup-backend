@@ -888,15 +888,26 @@ app.post("/feedback", requireAuth, asyncHandler(async (req, res) => {
   // developer even if the person rewrote the text.
   const context = String(req.body.context || "").trim().slice(0, 200);
   const stored = context ? `${message}\n\n[${context}]` : message;
-  const { error } = await supabase.from("app_feedback").insert({ user_id: req.userId, message: stored });
+  const { data: row, error } = await supabase.from("app_feedback").insert({ user_id: req.userId, message: stored }).select("id").single();
   if (error) throw error;
-  const adminId = process.env.ADMIN_USER_ID || "47d65eeb-e49b-4854-a5e4-64b468541886";
-  sendPushToUser(supabase, adminId, { title: "New feedback", body: (context ? `${context}. ${message}` : message).slice(0, 120) })
-    .catch((e) => console.error("Failed to notify admin of feedback:", e.message));
-  // The push disappears once tapped, so keep the full text in the developer's in-app notification list too.
-  createNotification(supabase, adminId, { type: "feedback", title: "New feedback", body: stored, data: { fromUserId: req.userId } })
-    .catch((e) => console.error("Failed to save feedback notification:", e.message));
   res.json({ ok: true });
+  // Push + in-app notification for the developer, translated to Greek, with who sent it (feedbackReplies.js).
+  notifyAdminOfFeedback(supabase, { userId: req.userId, feedbackId: row?.id || null, message, context })
+    .catch((e) => console.error("Failed to notify admin of feedback:", e.message));
+}));
+
+// The developer answers a feedback message in Greek: preview the translation, then send it.
+app.post("/admin/feedback/preview", requireAuth, asyncHandler(async (req, res) => {
+  if (!isAdmin(req)) return res.status(403).json({ error: "Forbidden" });
+  const { toUserId, text } = req.body || {};
+  if (!toUserId || !String(text || "").trim()) return res.status(400).json({ error: "toUserId and text are required" });
+  res.json(await previewReply({ toUserId, text: String(text).trim().slice(0, 1500) }));
+}));
+app.post("/admin/feedback/reply", requireAuth, asyncHandler(async (req, res) => {
+  if (!isAdmin(req)) return res.status(403).json({ error: "Forbidden" });
+  const { toUserId, translation, quote, notificationId } = req.body || {};
+  if (!toUserId || !String(translation || "").trim()) return res.status(400).json({ error: "toUserId and translation are required" });
+  res.json(await sendReply(supabase, { toUserId, translation, quote, notificationId }));
 }));
 
 app.post("/feature-requests/:id/vote", requireAuth, asyncHandler(async (req, res) => {
@@ -3912,6 +3923,7 @@ app.post("/notifications/send-day-two-nudge", dayTwoNudgeHandler);
 const { runNudges } = require("./nudges");
 const { runMovieReleases } = require("./movieReleases");
 const { runImportThanks, importThanksState, markImportThanksSeen } = require("./importThanks");
+const { notifyAdminOfFeedback, previewReply, sendReply, isAdmin } = require("./feedbackReplies");
 const nudgesHandler = asyncHandler(async (req, res) => {
   const providedSecret = req.headers["x-cron-secret"];
   if (!process.env.CRON_SECRET || providedSecret !== process.env.CRON_SECRET) {
