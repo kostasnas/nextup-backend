@@ -109,6 +109,8 @@ function mountTitlePages(app, { asyncHandler }) {
     if (!d) return res.status(404).send("Not found");
     res.set("Cache-Control", "public, max-age=3600");
     res.set("Vary", "Accept-Language");
+    // helmet's default policy blocks pictures from other sites; this page shows TMDB's posters and logos.
+    res.set("Content-Security-Policy", "default-src 'none'; img-src https://image.tmdb.org; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     res.type("html").send(render(kind, id, d, v));
   }));
 }

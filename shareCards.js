@@ -121,6 +121,9 @@ function mountShareCards(app, { requireAuth, asyncHandler, express }) {
     const { rows } = await getPool().query("select meta from share_cards where token = $1", [req.params.token]);
     if (!rows[0]) return res.status(404).send("This card isn't available.");
     res.set("Cache-Control", "public, max-age=300");
+    // helmet's default policy blocks inline script and outside media; this page needs its small script (the song)
+    // and plays Deezer's preview.
+    res.set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; media-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     res.type("html").send(page(req.params.token, rows[0].meta));
   }));
 
