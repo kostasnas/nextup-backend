@@ -37,7 +37,21 @@ async function deezerPreview(title, artist) {
   } catch { return null; } finally { clearTimeout(tm); }
 }
 
-function page(token, meta) {
+// Words on the page, by the visitor's phone language (Accept-Language).
+const L = {
+  en: { web: "Open on the web", tip: "🎵 Tap the song to listen · Tap a poster to see the show", profile: "My profile", song: "🎵 Listen", show: "See the show", movie: "See the movie", install: "Get Scenera" },
+  es: { web: "Abrir en la web", tip: "🎵 Toca la canción para escucharla · Toca un póster para ver la serie", profile: "Mi perfil", song: "🎵 Escuchar", show: "Ver la serie", movie: "Ver la película", install: "Descargar Scenera" },
+  pt: { web: "Abrir na web", tip: "🎵 Toque na música para ouvir · Toque num pôster para ver a série", profile: "Meu perfil", song: "🎵 Ouvir", show: "Ver a série", movie: "Ver o filme", install: "Baixar o Scenera" },
+  it: { web: "Apri sul web", tip: "🎵 Tocca la canzone per ascoltarla · Tocca un poster per vedere la serie", profile: "Il mio profilo", song: "🎵 Ascolta", show: "Vedi la serie", movie: "Vedi il film", install: "Scarica Scenera" },
+  fr: { web: "Ouvrir sur le web", tip: "🎵 Touchez la chanson pour l’écouter · Touchez une affiche pour voir la série", profile: "Mon profil", song: "🎵 Écouter", show: "Voir la série", movie: "Voir le film", install: "Télécharger Scenera" },
+  de: { web: "Im Web öffnen", tip: "🎵 Tippe auf den Song zum Anhören · Tippe auf ein Poster für die Serie", profile: "Mein Profil", song: "🎵 Anhören", show: "Serie ansehen", movie: "Film ansehen", install: "Scenera holen" },
+  tr: { web: "Web’de aç", tip: "🎵 Dinlemek için şarkıya dokun · Diziyi görmek için bir postere dokun", profile: "Profilim", song: "🎵 Dinle", show: "Diziyi gör", movie: "Filmi gör", install: "Scenera’yı indir" },
+  el: { web: "Άνοιξε στο web", tip: "🎵 Πάτα το τραγούδι για να το ακούσεις · Πάτα μια αφίσα για να δεις τη σειρά", profile: "Το προφίλ μου", song: "🎵 Άκου το τραγούδι", show: "Δες τη σειρά", movie: "Δες την ταινία", install: "Κατέβασε το Scenera" },
+};
+const langOf = (req) => { const c = String(req.headers["accept-language"] || "en").slice(0, 2).toLowerCase(); return L[c] ? c : "en"; };
+
+function page(token, meta, lang = "en") {
+  const T = L[lang] || L.en;
   const W = meta.w || 1080, H = meta.h || 1920;
   const pct = (v, of) => `${((v / of) * 100).toFixed(3)}%`;
   const spots = (meta.hotspots || []).map((h, i) => {
@@ -47,7 +61,8 @@ function page(token, meta) {
     else if (h.type === "movie") href = `${SITE}/t/movie/${h.id}`;
     else if (h.type === "install") href = PLAY;
     else if (h.type === "song") { href = "#"; extra = ' data-song="1"'; }
-    return `<a class="hs" style="${style}" href="${esc(href)}"${extra} aria-label="${esc(h.type)}" data-i="${i}"></a>`;
+    const badge = h.type === "song" ? "▶" : h.type === "show" || h.type === "movie" ? "↗" : "";
+    return `<a class="hs" style="${style};--d:${(i * 0.4).toFixed(1)}s" href="${esc(href)}"${extra} aria-label="${esc(T[h.type] || h.type)}" data-i="${i}"><span class="lab">${esc(T[h.type] || "")}</span>${badge ? `<span class="badge">${badge}</span>` : ""}</a>`;
   }).join("");
   const title = esc(meta.title || "My Scenera card");
   const desc = esc(meta.description || "Track your shows and movies on Scenera");
@@ -65,18 +80,26 @@ html,body{margin:0;background:#07060b;color:#f3efe8;font-family:system-ui,-apple
 .wrap{max-width:480px;margin:0 auto;padding:12px 12px calc(90px + env(safe-area-inset-bottom))}
 .card{position:relative;width:100%;aspect-ratio:${W}/${H};border-radius:18px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.5)}
 .card img{width:100%;height:100%;display:block}
-.hs{position:absolute;border-radius:12px;-webkit-tap-highlight-color:transparent}
-.hs:active,.hs.on{background:rgba(255,255,255,.12);box-shadow:0 0 0 2px rgba(255,255,255,.5)}
-.hint .hs{animation:hint 1.8s ease-in-out 2}
-@keyframes hint{50%{box-shadow:0 0 0 2px rgba(255,255,255,.55);background:rgba(255,255,255,.08)}}
+.card{overflow:visible}.card img{border-radius:18px}
+.hs{position:absolute;border-radius:12px;-webkit-tap-highlight-color:transparent;outline:1.5px dashed rgba(255,255,255,.35);outline-offset:-1px}
+.hs:active,.hs.on{background:rgba(255,255,255,.12);box-shadow:0 0 0 2px rgba(255,255,255,.6)}
+.hs.lit{animation:lit 1.1s ease-in-out}@keyframes lit{30%,70%{background:rgba(255,255,255,.16);box-shadow:0 0 0 3px #fff}}
+.badge{position:absolute;right:6px;top:6px;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.65);color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.pulse .badge{animation:bp 2.4s ease-in-out infinite;animation-delay:var(--d,0s)}
+@keyframes bp{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(255,255,255,.55)}50%{transform:scale(1.15);box-shadow:0 0 0 6px rgba(255,255,255,0)}}
+.pulse .hs{animation:op 2.4s ease-in-out infinite;animation-delay:var(--d,0s)}
+@keyframes op{0%,100%{outline-color:rgba(255,255,255,.3)}50%{outline-color:rgba(255,255,255,.7)}}
+.lab{position:absolute;left:50%;bottom:calc(100% + 6px);transform:translateX(-50%);background:#fff;color:#07060b;font-size:12px;font-weight:700;padding:4px 9px;border-radius:8px;white-space:nowrap;opacity:0;transition:opacity .2s;pointer-events:none;z-index:2}
+.hs.lit .lab{opacity:1}
+.tip{font-size:13px;color:#cfc9da;text-align:center;margin:2px 8px 12px;line-height:1.5}
 .bar{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(transparent,#07060b 35%);display:flex;gap:10px;justify-content:center}
 .btn{flex:1;max-width:220px;text-align:center;padding:13px 10px;border-radius:14px;font-weight:700;font-size:15px;text-decoration:none}
 .p{background:#f3efe8;color:#07060b}.s{background:rgba(255,255,255,.12);color:#f3efe8}
 .toast{position:fixed;left:50%;top:16px;transform:translateX(-50%);background:#1d1d24;border-radius:12px;padding:9px 14px;font-size:13px;opacity:0;transition:opacity .2s;max-width:90%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style></head><body>
-<div class="wrap"><div class="card hint"><img src="${img}" alt="${title}">${spots}</div></div>
+<div class="wrap"><p class="tip">${esc(T.tip)}</p><div class="card"><img src="${img}" alt="${title}">${spots}</div></div>
 <div class="toast" id="t"></div>
-<div class="bar"><a class="btn p" href="${PLAY}">Get Scenera</a><a class="btn s" href="${SITE}">Open on the web</a></div>
+<div class="bar"><a class="btn p" href="${PLAY}">${esc(T.install)}</a><a class="btn s" href="${SITE}">${esc(T.web)}</a></div>
 <audio id="a" preload="none"></audio>
 <script>
 (function(){var a=document.getElementById("a"),t=document.getElementById("t"),tm,loaded=false;
@@ -88,6 +111,8 @@ document.querySelectorAll("[data-song]").forEach(function(el){el.addEventListene
   if(!d||!d.preview){toast("No preview for this song");return}
   a.src=d.preview;loaded=true;a.play().then(function(){el.classList.add("on");toast("♫ "+d.title+(d.artist?" · "+d.artist:""))}).catch(function(){toast("Tap again to play")});
  }).catch(function(){toast("No preview for this song")})})});
+var hs=[].slice.call(document.querySelectorAll(".hs"));hs.forEach(function(h,i){setTimeout(function(){h.classList.add("lit");setTimeout(function(){h.classList.remove("lit")},1100)},700+i*900)});
+setTimeout(function(){document.querySelector(".card").classList.add("pulse")},900+hs.length*900);
 a.addEventListener("ended",function(){document.querySelectorAll("[data-song]").forEach(function(el){el.classList.remove("on")})});
 })();
 </script></body></html>`;
@@ -124,7 +149,8 @@ function mountShareCards(app, { requireAuth, asyncHandler, express }) {
     // helmet's default policy blocks inline script and outside media; this page needs its small script (the song)
     // and plays Deezer's preview.
     res.set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; media-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
-    res.type("html").send(page(req.params.token, rows[0].meta));
+    res.set("Vary", "Accept-Language");
+    res.type("html").send(page(req.params.token, rows[0].meta, langOf(req)));
   }));
 
   app.get("/c/:token/card.jpg", asyncHandler(async (req, res) => {
