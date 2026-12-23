@@ -82,6 +82,9 @@ function publicStyle(raw) {
     bg: STYLE_BGS.includes(s.bg) ? s.bg : (STYLE_THEMES.includes(s.theme) && s.theme !== "default" ? "color" : "none"),
     links,
     song,
+    // "Watching now" they chose in Edit profile (null = automatic).
+    now: s.now && typeof s.now === "object" && (s.now.kind === "show" || s.now.kind === "movie") && Number(s.now.tmdbId) > 0 && clip(s.now.title, 160)
+      ? { kind: s.now.kind, tmdbId: Number(s.now.tmdbId), title: clip(s.now.title, 160) } : null,
   };
 }
 
