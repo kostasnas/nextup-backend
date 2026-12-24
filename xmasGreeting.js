@@ -66,9 +66,9 @@ async function runXmas(supabase) {
     const now = Date.now();
     if (now < START) {
       // Preview for the developer (once).
-      const { rows } = await getPool().query(`select 1 from push_nudge_log where user_id = $1::uuid and kind = $2`, [ADMIN, `${KIND}_test`]);
+      const { rows } = await getPool().query(`select 1 from push_nudge_log where user_id = $1::uuid and kind = $2`, [ADMIN, `${KIND}_test2`]);
       if (!rows.length) {
-        await getPool().query(`insert into push_nudge_log (user_id, kind) values ($1::uuid, $2)`, [ADMIN, `${KIND}_test`]);
+        await getPool().query(`insert into push_nudge_log (user_id, kind) values ($1::uuid, $2)`, [ADMIN, `${KIND}_test2`]);
         for (const l of ["en", "it", "pt"]) await sendPushToUser(supabase, ADMIN, message(l)).catch(() => {});
         console.log("Christmas greeting: preview sent to the developer");
       }
