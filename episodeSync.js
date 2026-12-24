@@ -96,11 +96,16 @@ async function cacheEpisodes(supabase, showRowId, episodes) {
   if (episodes.length === 0) return [];
 
   const rows = episodes.map((ep) => ({ show_id: showRowId, ...ep }));
-  const { data, error } = await supabase
-    .from("episodes")
-    .upsert(rows, { onConflict: "show_id,season_number,episode_number" })
-    .select();
-  if (error) throw error;
+  // In pieces of 250 (a long-running show can have 1,000+ episodes) so one write never holds much memory.
+  const data = [];
+  for (let i = 0; i < rows.length; i += 250) {
+    const { data: part, error } = await supabase
+      .from("episodes")
+      .upsert(rows.slice(i, i + 250), { onConflict: "show_id,season_number,episode_number" })
+      .select();
+    if (error) throw error;
+    data.push(...(part || []));
+  }
 
   return data.sort((a, b) => {
     if (a.season_number !== b.season_number) return a.season_number - b.season_number;
@@ -133,10 +138,12 @@ async function applyEpisodeLog(supabase, userId, cachedEpisodes, episodeLog, sou
   }
   if (rows.length === 0) return 0;
 
-  const { error } = await supabase
-    .from("watched_episodes")
-    .upsert(rows, { onConflict: "user_id,episode_id", ignoreDuplicates: true });
-  if (error) throw error;
+  for (let i = 0; i < rows.length; i += 250) {
+    const { error } = await supabase
+      .from("watched_episodes")
+      .upsert(rows.slice(i, i + 250), { onConflict: "user_id,episode_id", ignoreDuplicates: true });
+    if (error) throw error;
+  }
   return rows.length;
 }
 

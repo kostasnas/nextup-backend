@@ -26,7 +26,11 @@ const { getComments, getCommentCountsForShow, addComment, deleteComment, toggleC
 const { translateComment } = require("./commentTranslate");
 const { fixTitle } = require("./searchFix");
 const { forEachConcurrent } = require("./concurrency");
-const MOVIE_IMPORT_CONCURRENCY = 12;
+// Imports are paced so a big history (tens of thousands of titles) doesn't swamp the database: on 24 Dec 2026
+// a 488-show import pushed the free-plan database (0.5 GB) out of memory and the app went down for ~15 minutes.
+const MOVIE_IMPORT_CONCURRENCY = 6;
+const SHOW_IMPORT_PAUSE_MS = 120; // after each show of an import
+const importPause = () => new Promise((r) => setTimeout(r, SHOW_IMPORT_PAUSE_MS));
 const { getMovieWatchlist, setMovieStatus, updateMovieEntry, removeMovie } = require("./movies");
 const { fillMovieCollection, getSagas } = require("./movieCollections");
 const { getFavoriteCharacters, addFavoriteCharacter, removeFavoriteCharacter, getCharacterVoteCounts } = require("./favoriteCharacters");
@@ -1786,7 +1790,7 @@ async function resolveStaleSimklIds(shows) {
     for (const r of data || []) known.add(r.tmdb_id);
   }
   let fixed = 0;
-  await forEachConcurrent(shows.filter((s) => !known.has(s.match.tmdbId)), 8, async (show) => {
+  await forEachConcurrent(shows.filter((s) => !known.has(s.match.tmdbId)), 4, async (show) => {
     try {
       await getShowDetails(show.match.tmdbId);
       return; // still there
@@ -2356,6 +2360,7 @@ async function assertNoImportRunning(userId) {
 }
 
 async function upsertShowProgress(userId, show, jobId, extras = {}) {
+  await importPause();
   const tmdbId = show.match.tmdbId;
 
   const { data: existingShow } = await supabase.from("shows").select("id, poster_path").eq("tmdb_id", tmdbId).single();
