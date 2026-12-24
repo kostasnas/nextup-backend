@@ -15,7 +15,17 @@ function getPool() {
     if (!process.env.DATABASE_URL) {
       throw new Error("DATABASE_URL is not set — needed for direct auth.users lookups.");
     }
-    pool = new Pool({ connectionString: process.env.DATABASE_URL });
+    // Kept small: every open connection takes memory on the database (the free plan has 0.5 GB, and on
+    // 24 Dec 2026 it ran out and swapped). Idle connections close after 10 s; a request that waits more
+    // than 15 s for a free connection, or a query that runs more than 20 s, fails instead of piling up.
+    pool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: 5,
+      idleTimeoutMillis: 10000,
+      connectionTimeoutMillis: 15000,
+      statement_timeout: 20000,
+    });
+    pool.on("error", (e) => console.error("Postgres pool error:", e.message));
   }
   return pool;
 }
