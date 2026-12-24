@@ -3273,6 +3273,7 @@ app.get("/account/export.zip", requireAuth, asyncHandler(async (req, res) => {
 // Marketing helper: upcoming doramas/anime/Turkish series as ready-to-post
 // cards (page at /tools/release-cards). Public TMDB data only, cached.
 mountReleaseCards(app, asyncHandler);
+require("./xmasGreeting").mountXmas(app, supabase); // one-off Christmas greeting, 24 Dec 2026 20:00 Athens
 mountComms(app, { requireAuth, asyncHandler });
 mountCommsWrite(app, { requireAuth, asyncHandler });
 require("./journey").mountJourney(app, { requireAuth, asyncHandler });
