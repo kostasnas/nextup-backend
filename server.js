@@ -261,52 +261,25 @@ app.get("/watchlist/remaining", requireAuth, asyncHandler(async (req, res) => {
   const DEFAULT_EPISODE_MINUTES = 42;
   const today = new Date().toISOString().slice(0, 10);
 
-  const { data: watching, error: wErr } = await supabase
-    .from("user_watchlist").select("shows(id, avg_episode_runtime)")
-    .eq("user_id", req.userId).eq("status", "watching");
-  if (wErr) throw wErr;
-  const runtimes = new Map();
-  for (const r of watching || []) if (r.shows?.id) runtimes.set(r.shows.id, r.shows.avg_episode_runtime || DEFAULT_EPISODE_MINUTES);
-  const showIds = [...runtimes.keys()];
-  if (showIds.length === 0) return res.json({});
-
-  // Supabase returns at most 1000 rows per request, so read page by page.
-  async function readAll(makeQuery) {
-    const rows = [];
-    for (let from = 0; ; from += 1000) {
-      const { data, error } = await makeQuery().range(from, from + 999);
-      if (error) throw error;
-      rows.push(...(data || []));
-      if (!data || data.length < 1000) break;
-    }
-    return rows;
-  }
-
-  // A long list of ids in one .in() makes the request URL too long (over ~16 KB the call fails with
-  // "Headers Overflow"; seen for a person with a very large library), so ask for the shows in groups.
-  const showGroups = [];
-  for (let i = 0; i < showIds.length; i += 100) showGroups.push(showIds.slice(i, i + 100));
-  const perGroup = async (build) => (await Promise.all(showGroups.map((g) => readAll(() => build(g))))).flat();
-
-  const [aired, upcoming, watchedRows] = await Promise.all([
-    perGroup((g) => supabase.from("episodes").select("id, show_id").in("show_id", g).gt("season_number", 0).lte("air_date", today).order("id")),
-    perGroup((g) => supabase.from("episodes").select("id, show_id").in("show_id", g).gt("season_number", 0).gt("air_date", today).order("id")),
-    readAll(() => supabase.from("watched_episodes").select("episode_id").eq("user_id", req.userId).order("episode_id")),
-  ]);
-  const watchedIds = new Set(watchedRows.map((w) => w.episode_id));
-
+  // Counted in the database in one query. It used to read every episode of every show and every watched episode
+  // through the REST client, 1,000 rows at a time, and timed out for people with big libraries.
+  const { rows } = await getPool().query(
+    `select e.show_id,
+            (count(*) filter (where e.air_date <= $2::date))::int as remaining,
+            (count(*) filter (where e.air_date <= $2::date) * coalesce(max(s.avg_episode_runtime), $3))::int as minutes,
+            (count(*) filter (where e.air_date > $2::date))::int as upcoming
+       from user_watchlist uw
+       join shows s on s.id = uw.show_id
+       join episodes e on e.show_id = uw.show_id
+      where uw.user_id = $1 and uw.status = 'watching'
+        and e.season_number > 0 and e.air_date is not null
+        and not exists (select 1 from watched_episodes we where we.user_id = $1 and we.episode_id = e.id)
+      group by e.show_id`, [req.userId, today, DEFAULT_EPISODE_MINUTES]);
   const out = {};
-  for (const ep of aired) {
-    if (watchedIds.has(ep.id)) continue;
-    const o = out[ep.show_id] || (out[ep.show_id] = { remaining: 0, minutes: 0 });
-    o.remaining += 1;
-    o.minutes += runtimes.get(ep.show_id);
-  }
-  // Episodes with a future air date, counted separately.
-  for (const ep of upcoming) {
-    if (watchedIds.has(ep.id)) continue;
-    const o = out[ep.show_id] || (out[ep.show_id] = { remaining: 0, minutes: 0 });
-    o.upcoming = (o.upcoming || 0) + 1;
+  for (const r of rows) {
+    const o = { remaining: r.remaining, minutes: r.minutes };
+    if (r.upcoming > 0) o.upcoming = r.upcoming;
+    if (r.remaining > 0 || r.upcoming > 0) out[r.show_id] = o;
   }
   res.json(out);
 }));
@@ -2888,20 +2861,13 @@ app.get("/widget/continue-watching", requireAuth, asyncHandler(async (req, res) 
   if (!pick) {
     // Nothing ready to watch — fall back to the soonest upcoming
     // premiere so the widget still has something cinematic to show.
-    const { data: upcomingRows } = await supabase
-      .from("episodes")
-      .select(`
-        id, show_id, season_number, episode_number, air_date,
-        shows!inner(id, tmdb_id, title,
-          user_watchlist!inner(user_id, status)
-        )
-      `)
-      .gte("air_date", today)
-      .eq("shows.user_watchlist.user_id", req.userId)
-      .in("shows.user_watchlist.status", ["watching", "up_to_date"])
-      .order("air_date", { ascending: true })
-      .limit(1);
-    pick = (upcomingRows || [])[0];
+    // Plain SQL, starting from the person's shows (the REST join started from every future episode and timed out).
+    const { rows: up } = await getPool().query(
+      `select e.id, e.show_id, e.season_number, e.episode_number, e.air_date, s.tmdb_id, s.title
+         from user_watchlist uw join shows s on s.id = uw.show_id join episodes e on e.show_id = uw.show_id
+        where uw.user_id = $1 and uw.status in ('watching', 'up_to_date') and e.air_date >= $2::date
+        order by e.air_date asc limit 1`, [req.userId, today]);
+    pick = up[0] ? { ...up[0], shows: { id: up[0].show_id, tmdb_id: up[0].tmdb_id, title: up[0].title } } : undefined;
   }
 
   if (!pick) return res.json({ hasShow: false });

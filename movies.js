@@ -2,14 +2,16 @@
 // Movie watchlist — much simpler than the shows/episodes system:
 // just planned (watchlist) or watched, no per-episode tracking.
 
+// Plain SQL, in one query: the REST client returned at most 1,000 rows (people with bigger lists saw only part of
+// them) and timed out on very large lists (15,000+ movies). Same shape as before: the row plus `movies`, without
+// the long overview text (the screens take it from TMDB).
 async function getMovieWatchlist(supabase, userId) {
-  const { data, error } = await supabase
-    .from("user_movie_watchlist")
-    .select("*, movies(*)")
-    .eq("user_id", userId)
-    .order("updated_at", { ascending: false });
-  if (error) throw error;
-  return data || [];
+  const { rows } = await require("./db").getPool().query(
+    `select w.*, case when m.id is null then null else to_jsonb(m) - 'overview' end as movies
+       from user_movie_watchlist w left join movies m on m.id = w.movie_id
+      where w.user_id = $1
+      order by w.updated_at desc nulls last`, [userId]);
+  return rows;
 }
 
 /**

@@ -8,6 +8,7 @@
 
 const { throttle } = require("./tmdbThrottle");
 const { forEachConcurrent } = require("./concurrency");
+const { getPool } = require("./db");
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const FILL_PER_VISIT = 150; // one person's unchecked movies handled per Movies tab visit
@@ -43,17 +44,17 @@ async function fillMovieCollection(supabase, movie) {
 const filling = new Set(); // user ids whose batch is already running
 
 // Fire and forget: fills one batch of this person's unchecked movies. Returns how many were left before it started.
+// Plain SQL: the REST join with an exact count timed out for people with very large lists (15,000+ movies).
 async function startFillForUser(supabase, userId) {
-  const { data, count } = await supabase
-    .from("user_movie_watchlist")
-    .select("movies!inner(id, tmdb_id, collection_checked_at)", { count: "exact" })
-    .eq("user_id", userId)
-    .is("movies.collection_checked_at", null)
-    .limit(FILL_PER_VISIT);
-  const pending = count ?? (data || []).length;
-  if (!data || data.length === 0 || filling.has(userId)) return pending;
+  const { rows } = await getPool().query(
+    `select m.id, m.tmdb_id, count(*) over ()::int as pending
+       from user_movie_watchlist w join movies m on m.id = w.movie_id
+      where w.user_id = $1 and m.collection_checked_at is null
+      limit $2`, [userId, FILL_PER_VISIT]);
+  const pending = rows[0]?.pending || 0;
+  if (rows.length === 0 || filling.has(userId)) return pending;
   filling.add(userId);
-  forEachConcurrent(data.map((r) => r.movies), 6, (m) => fillMovieCollection(supabase, m))
+  forEachConcurrent(rows.map((r) => ({ id: r.id, tmdb_id: r.tmdb_id })), 6, (m) => fillMovieCollection(supabase, m))
     .catch((e) => console.error("Movie collection fill failed:", e.message))
     .finally(() => filling.delete(userId));
   return pending;
@@ -61,31 +62,23 @@ async function startFillForUser(supabase, userId) {
 
 // The person's sagas: every franchise they have at least one movie from, with how many of those they watched.
 // The total number of films in a franchise comes from TMDB in the app (it already loads the saga page from there).
+// Counted in the database in one query (it used to page through every movie, 1,000 at a time, and timed out on big lists).
 async function getSagas(supabase, userId) {
   const pending = await startFillForUser(supabase, userId);
-  const rows = [];
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase
-      .from("user_movie_watchlist")
-      .select("status, updated_at, movies!inner(tmdb_id, title, poster_path, collection_id, collection_name)")
-      .eq("user_id", userId)
-      .not("movies.collection_id", "is", null)
-      .order("updated_at", { ascending: false })
-      .range(from, from + 999);
-    if (error) throw error;
-    rows.push(...(data || []));
-    if (!data || data.length < 1000) break;
-  }
-  const byId = new Map();
-  for (const r of rows) {
-    const m = r.movies;
-    let s = byId.get(m.collection_id);
-    if (!s) { s = { id: m.collection_id, name: m.collection_name, seen: 0, listed: 0, posters: [], latest: r.updated_at }; byId.set(m.collection_id, s); }
-    s.listed++;
-    if (r.status === "watched") s.seen++;
-    if (m.poster_path && s.posters.length < 3) s.posters.push(m.poster_path); // the three most recently touched films
-  }
-  const sagas = [...byId.values()].sort((a, b) => (b.seen > 0) - (a.seen > 0) || String(b.latest).localeCompare(String(a.latest))).slice(0, MAX_SAGAS);
+  const { rows } = await getPool().query(
+    `with r as (
+       select w.status, w.updated_at, m.collection_id, m.collection_name, m.poster_path,
+              row_number() over (partition by m.collection_id order by w.updated_at desc nulls last) as rn
+         from user_movie_watchlist w join movies m on m.id = w.movie_id
+        where w.user_id = $1 and m.collection_id is not null)
+     select collection_id as id, max(collection_name) as name,
+            (count(*) filter (where status = 'watched'))::int as seen, count(*)::int as listed,
+            max(updated_at) as latest,
+            coalesce(array_agg(poster_path order by updated_at desc nulls last) filter (where rn <= 3 and poster_path is not null), '{}') as posters
+       from r group by collection_id
+      order by (count(*) filter (where status = 'watched') > 0) desc, max(updated_at) desc nulls last
+      limit $2`, [userId, MAX_SAGAS]);
+  const sagas = rows.map((s) => ({ id: s.id, name: s.name, seen: s.seen, listed: s.listed, posters: (s.posters || []).slice(0, 3), latest: s.latest }));
   return { sagas, pending };
 }
 

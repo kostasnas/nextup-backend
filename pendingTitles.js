@@ -34,6 +34,11 @@ async function savePendingTitles(supabase, userId, source, result) {
     for (const r of data || []) add("show", r.raw_title, null);
   }
   if (wanted.size === 0) return;
+  // Kept apart from the person (title, year, source only), so what imports often miss can be looked at later,
+  // even after the account is deleted. Needs migrations/import_misses.sql; until then it fails quietly.
+  const misses = [...wanted.values()].map((r) => ({ source: r.source, kind: r.kind, title: r.title, year: r.year ?? 0 }));
+  supabase.from("import_misses").upsert(misses, { onConflict: "source,kind,title,year", ignoreDuplicates: true })
+    .then(({ error }) => { if (error) console.error("Saving import misses failed (is import_misses created?):", error.message); });
   const { data: existing, error: exErr } = await supabase.from("pending_titles").select("kind, title, year").eq("user_id", userId).is("resolved_at", null);
   if (exErr) { console.error("Saving pending titles failed (is the pending_titles table created?):", exErr.message); return; }
   for (const e of existing || []) wanted.delete(`${e.kind}|${norm(e.title)}|${e.year ?? 0}`);

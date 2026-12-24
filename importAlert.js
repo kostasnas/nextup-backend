@@ -3,8 +3,8 @@
 // cause can be found and fixed without waiting for the person to write. Fire-and-forget: it never
 // delays or breaks the import response.
 //
-// Rule: alert when at least IMPORT_ALERT_MIN titles (shows + movies) did not match (default 5 — a
-// couple of misses is easy to add by hand), or when nothing matched at all. At most one alert per
+// Rule: alert when at least IMPORT_ALERT_MIN titles (default 5) did not match, when nothing matched at
+// all, or for any import of 1,000+ titles. Sent to the app only (not web: Chrome flags repeats as spam). At most one alert per
 // person and source per hour, so repeated retries (e.g. five uploads in a row) don't flood.
 const { savePendingTitles } = require("./pendingTitles");
 const { syncImportReviewNotification } = require("./notifications");
@@ -26,6 +26,7 @@ function summarize(result) {
 function shouldAlert({ total, matched, unmatched }) {
   return total > 0 && (matched === 0 || unmatched >= MIN_UNMATCHED);
 }
+const BIG_IMPORT = 1000; // titles: a person with a big history; the developer hears about it even when all went well
 
 // Keeps the titles of movies that didn't come over (the import itself only counts them), so the
 // cause can be looked at later. Needs the table from migrations/import_unmatched_movies.sql; until
@@ -45,16 +46,17 @@ function reportImportIssue(supabase, sendPushToUser, userId, source, result) {
     // Inbox line "N titles need a quick check" (opens Settings > Import); no push.
     syncImportReviewNotification(userId).catch(() => {});
     const s = summarize(result);
-    if (!shouldAlert(s)) return;
+    const big = s.total >= BIG_IMPORT;
+    if (!shouldAlert(s) && !big) return;
     const adminId = process.env.ADMIN_USER_ID || "47d65eeb-e49b-4854-a5e4-64b468541886";
     if (userId === adminId) return; // your own test imports
     const key = `${userId}:${source}`;
     const now = Date.now();
     if (now - (lastAlert.get(key) || 0) < COOLDOWN_MS) return;
     lastAlert.set(key, now);
-    const head = `${source}: ${s.unmatched} of ${s.total} didn't match. User ${String(userId).slice(0, 8)}, job ${String(result?.jobId || "?").slice(0, 8)}`;
+    const head = `${big ? "Big import · " : ""}${source}: ${s.unmatched} of ${s.total} didn't match. User ${String(userId).slice(0, 8)}, job ${String(result?.jobId || "?").slice(0, 8)}`;
     const sample = Array.isArray(result?.unmatchedTitleSample) && result.unmatchedTitleSample.length ? ` — ${result.unmatchedTitleSample.join("; ")}` : "";
-    Promise.resolve(sendPushToUser(supabase, adminId, { title: "Import issue", body: (head + sample).slice(0, 240) }))
+    Promise.resolve(sendPushToUser(supabase, adminId, { title: big && !shouldAlert(s) ? "Big import" : "Import issue", body: (head + sample).slice(0, 240), appOnly: true }))
       .catch((e) => console.error("Import alert push failed:", e.message));
   } catch (e) {
     console.error("Import alert failed:", e.message);

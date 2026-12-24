@@ -426,10 +426,13 @@ async function sendNewUserCatchUp(supabase, { days = NEW_USER_DAYS, dry = false,
  * users at once. Used for one-to-one events like "someone sent you a
  * friend request," where only one specific person needs to know.
  */
-async function sendPushToUser(supabase, userId, { title, body, imageUrl, data }) {
+async function sendPushToUser(supabase, userId, { title, body, imageUrl, data, appOnly = false }) {
   ensureInitialized();
 
-  const { data: tokenRows } = await supabase.from("push_tokens").select("token").eq("user_id", userId);
+  // appOnly: phones only, not browsers (used for the developer's own alerts).
+  let q = supabase.from("push_tokens").select("token").eq("user_id", userId);
+  if (appOnly) q = q.or("platform.is.null,platform.neq.web");
+  const { data: tokenRows } = await q;
   const tokens = [...new Set((tokenRows || []).map((t) => t.token))];
   if (tokens.length === 0) return { devicesTargeted: 0 };
 
