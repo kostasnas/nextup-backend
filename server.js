@@ -2857,7 +2857,31 @@ app.get("/widget/poster-clock", requireAuth, asyncHandler(async (req, res) => {
 // pick as /widget/ready-to-watch (falling back to the soonest-upcoming
 // premiere from /widget/next-up's pool if nothing is ready), but adds
 // a live TMDB backdrop fetch since `shows` has no backdrop_path column.
-app.get("/widget/continue-watching", requireAuth, asyncHandler(async (req, res) => {
+// The widget refreshes often and this is the heaviest question for the database: each person's answer is kept
+// 10 minutes (and an older one is used if the database doesn't answer), so one slow phone can't tie up the pool.
+const widgetCwCache = new Map();
+app.get("/widget/continue-watching", requireAuth, (req, res, next) => {
+  const hit = widgetCwCache.get(req.userId);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return res.json(hit.body);
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode < 400) {
+      widgetCwCache.set(req.userId, { at: Date.now(), body });
+      if (widgetCwCache.size > 5000) widgetCwCache.delete(widgetCwCache.keys().next().value);
+    }
+    return json(body);
+  };
+  req.widgetStale = hit?.body || null;
+  next();
+}, asyncHandler(async (req, res) => {
+  try {
+    return await continueWatchingWidget(req, res);
+  } catch (e) {
+    if (req.widgetStale) return res.json(req.widgetStale);
+    throw e;
+  }
+}));
+async function continueWatchingWidget(req, res) {
   const today = new Date().toISOString().slice(0, 10);
 
   const readyShows = await getReadyToWatchByShow(req.userId, today);
@@ -2892,7 +2916,7 @@ app.get("/widget/continue-watching", requireAuth, asyncHandler(async (req, res) 
     episodeNumber: pick.episode_number,
     backdropPath,
   });
-}));
+}
 
 // Powers the "Watch Next" home-screen LIST widget (multiple shows at
 // once, each with a background-markable checkbox) — same underlying
