@@ -126,6 +126,8 @@ const ALLOWED_ORIGINS = ["https://localhost", "http://localhost:5173", "null", "
 
 // /share-card takes a card picture (a few MB), so it has its own larger body limit (shareCards.js).
 app.use((req, res, next) => (req.path === "/share-card" ? next() : express.json()(req, res, next)));
+// Failed import uploads: developer push, kept in import_failures, and the person told we are on it (importFailures.js).
+app.use((req, res, next) => require("./importFailures").watchImportFailures(supabase, (...a) => sendPushToUser(...a))(req, res, next)); // supabase and sendPushToUser are set further down
 
 // Two separate instances since the two import paths have very
 // different realistic sizes. Individual TV Time CSV exports are a
@@ -3328,6 +3330,7 @@ app.get("/account/export.zip", requireAuth, asyncHandler(async (req, res) => {
 mountReleaseCards(app, asyncHandler);
 require("./xmasGreeting").mountXmas(app, supabase); // one-off Christmas greeting, 24 Dec 2026 20:00 Athens
 require("./xmasEmail").mountXmasEmail(app); // one-off Christmas email, 25 Dec 2026 18:00 Athens, to people with no push
+require("./importFailures").mountImportFixed(app, supabase, (...a) => sendPushToUser(...a)); // /admin/import-fixed?source=Trakt: tells people whose upload failed that it works now
 mountComms(app, { requireAuth, asyncHandler });
 mountCommsWrite(app, { requireAuth, asyncHandler });
 require("./journey").mountJourney(app, { requireAuth, asyncHandler });
