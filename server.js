@@ -2118,21 +2118,49 @@ app.post("/import/trakt-zip", requireAuth, uploadZip.single("export_zip"), async
   if (!req.file) return res.status(400).json({ error: "export_zip file is required" });
 
   const zip = new AdmZip(req.file.buffer);
-  const entries = zip.getEntries();
+  const entries = zip.getEntries().filter((e) => !e.isDirectory && !/(^|\/)(__MACOSX|\.)/.test(e.entryName));
+
+  // Big Trakt accounts get their files split into pages: watched-history-1.json, watched-history-2.json, …
+  // (small ones a single watched-history.json). Every page of a file is read and the arrays joined.
+  const pagesOf = (name) => {
+    const stem = name.replace(/\.json$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`^${stem}(?:[-_ ]?\\(?\\d+\\)?)?\\.json$`, "i");
+    return entries
+      .filter((e) => re.test(e.entryName.split("/").pop()))
+      .sort((a, b) => a.entryName.localeCompare(b.entryName, undefined, { numeric: true }));
+  };
+  const readJoined = (name) => {
+    const pages = pagesOf(name);
+    if (pages.length === 0) return null;
+    if (pages.length === 1) return pages[0].getData().toString("utf8").replace(/^\uFEFF/, "");
+    const all = [];
+    for (const e of pages) {
+      try {
+        const v = JSON.parse(e.getData().toString("utf8").replace(/^\uFEFF/, ""));
+        if (Array.isArray(v)) all.push(...v);
+      } catch { /* unreadable page: skipped */ }
+    }
+    return JSON.stringify(all);
+  };
 
   const files = {};
   const missing = [];
   for (const name of TRAKT_REQUIRED_FILES) {
-    const entry = entries.find((e) => e.entryName.split("/").pop().toLowerCase() === name);
-    if (entry) files[name] = entry.getData().toString("utf8");
+    const content = readJoined(name);
+    if (content != null) files[name] = content;
     else missing.push(name);
   }
   if (missing.length > 0) {
+    // File names only (no contents), so the next failure shows what the zip really holds.
+    Sentry.captureMessage("Trakt import: expected files missing", {
+      level: "warning",
+      extra: { missing, files: entries.map((e) => e.entryName).slice(0, 80), count: entries.length },
+    });
     return res.status(400).json({ error: `Could not find ${missing.join(", ")} inside the uploaded zip. Make sure you uploaded the full Trakt data export.` });
   }
   for (const name of TRAKT_OPTIONAL_FILES) {
-    const entry = entries.find((e) => e.entryName.split("/").pop().toLowerCase() === name);
-    if (entry) files[name] = entry.getData().toString("utf8");
+    const content = readJoined(name);
+    if (content != null) files[name] = content;
   }
 
   const result = await processTraktImport(req.userId, files);
