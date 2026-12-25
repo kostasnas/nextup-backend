@@ -103,10 +103,10 @@ async function buildEmail(lang, userId) {
 </td></tr>
 <tr><td style="padding:8px 12px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows.join("")}</table></td></tr>
 <tr><td align="center" style="padding:8px 20px 16px">
-  <a href="${SITE}/app?${UTM}" style="display:inline-block;background:#1a1a1a;color:#ffffff;text-decoration:none;font-size:16px;font-weight:bold;padding:14px 28px;border-radius:8px">${esc(t[3])}</a>
+  <a href="${SITE}/app?${UTM}" style="display:inline-block;background:#D8344B;color:#ffffff;text-decoration:none;font-size:16px;font-weight:bold;padding:14px 28px;border-radius:8px">${esc(t[3])}</a>
 </td></tr>
 <tr><td style="padding:0 20px 20px"><p style="margin:0;font-size:14px;line-height:1.5;color:#4a4a4a">${esc(t[4])}</p></td></tr>
-<tr><td style="padding:14px 20px;border-top:1px solid #eeeeee;font-size:12px;color:#8a8a8a">${esc(t[5])} <a href="${unsub}" style="color:#8a8a8a">${esc(t[6])}</a></td></tr>
+<tr><td style="padding:14px 20px;border-top:1px solid #eeeeee;font-size:12px;color:#8a8a8a">${esc(t[5])} <a href="${unsub}" style="color:#8a8a8a;text-decoration:underline">${esc(t[6])}</a></td></tr>
 </table></td></tr></table></body></html>`;
   const text = `${t[1]}\n\n${t[2]}\n\n${ms.map((m) => `- ${m.title} (${m.year}): ${SITE}/t/movie/${m.id}`).join("\n")}\n\n${t[3]}: ${SITE}/app\n\n${t[4]}\n\n${t[5]} ${t[6]}: ${unsub}`;
   return { subject: t[0], html, text, unsub };
@@ -146,7 +146,7 @@ async function runXmasEmail() {
   try {
     const now = Date.now();
     if (now < START) {
-      if (await claim(ADMIN, `${KIND}_preview`)) {
+      if (await claim(ADMIN, `${KIND}_preview2`)) {
         const { rows } = await pool.query(`select email from auth.users where id = $1::uuid`, [ADMIN]);
         for (const l of ["en", "it", "es", "el"]) {
           await sendEmail(rows[0].email, ADMIN, l).catch((e) => console.error("Christmas email preview:", e.message));
