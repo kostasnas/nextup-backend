@@ -3330,7 +3330,8 @@ app.get("/account/export.zip", requireAuth, asyncHandler(async (req, res) => {
 mountReleaseCards(app, asyncHandler);
 require("./xmasGreeting").mountXmas(app, supabase); // one-off Christmas greeting, 24 Dec 2026 20:00 Athens
 require("./xmasEmail").mountXmasEmail(app); // one-off Christmas email, 25 Dec 2026 18:00 Athens, to people with no push
-require("./importFailures").mountImportFixed(app, supabase, (...a) => sendPushToUser(...a)); // /admin/import-fixed?source=Trakt: tells people whose upload failed that it works now
+require("./importFailures").mountImportFixed(app, supabase, (...a) => sendPushToUser(...a));
+require("./publicProfileNudge").mountPublicProfileNudge(supabase, (...a) => sendPushToUser(...a)); // one-off, 26 Dec 2026 19:00 Athens: "make your profile public" tip // /admin/import-fixed?source=Trakt: tells people whose upload failed that it works now
 mountComms(app, { requireAuth, asyncHandler });
 mountCommsWrite(app, { requireAuth, asyncHandler });
 require("./journey").mountJourney(app, { requireAuth, asyncHandler });
