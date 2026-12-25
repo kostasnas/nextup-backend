@@ -3098,7 +3098,7 @@ app.get("/shows/:tmdbId/full-progress", requireAuth, asyncHandler(async (req, re
   if (neverSynced) {
     const { data: pre, error: preErr } = await supabase
       .from("episodes")
-      .select("id, season_number, episode_number")
+      .select("id, season_number, episode_number, air_date")
       .eq("show_id", showRow.id)
       .order("season_number", { ascending: true })
       .order("episode_number", { ascending: true });
@@ -3133,7 +3133,7 @@ app.get("/shows/:tmdbId/full-progress", requireAuth, asyncHandler(async (req, re
     if (!existingEpisodes) {
       const { data, error: epErr } = await supabase
         .from("episodes")
-        .select("id, season_number, episode_number")
+        .select("id, season_number, episode_number, air_date")
         .eq("show_id", showRow.id)
         .order("season_number", { ascending: true })
         .order("episode_number", { ascending: true });
@@ -3185,7 +3185,8 @@ app.get("/shows/:tmdbId/full-progress", requireAuth, asyncHandler(async (req, re
   }
 
   res.json({
-    episodes: cached.map((e) => ({ id: e.id, season_number: e.season_number, episode_number: e.episode_number })),
+    // air_date: lets the app tell "seen everything that has aired" (Up to date) right away.
+    episodes: cached.map((e) => ({ id: e.id, season_number: e.season_number, episode_number: e.episode_number, air_date: e.air_date || null })),
     watchedEpisodeIds: watchedIds,
     firstWatchedAt,
     lastWatchedAt,
