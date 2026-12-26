@@ -243,4 +243,4 @@ function mountXmasEmail(app) {
   }
 }
 
-module.exports = { mountXmasEmail, runXmasEmail, buildEmail, unsubToken };
+module.exports = { mountXmasEmail, runXmasEmail, buildEmail, unsubToken, unsubUrl, claim, T, esc, TEST };
