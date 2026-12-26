@@ -39,6 +39,30 @@ const HIDE_AT_REPORTS = 3;
 const PAGE = 20;
 const MAX_REPLIES = 200;
 const REPORT_REASONS = ["spam", "harassment", "hateful", "spoiler", "other"];
+// Push titles in the receiver's language: someone, replied, liked post, liked reply, n liked post, n liked reply
+const PUSH_T = {
+  en: ["Someone", (w) => `${w} replied to your post`, (w) => `${w} liked your post`, (w) => `${w} liked your reply`, (n) => `${n} people liked your post`, (n) => `${n} people liked your reply`],
+  el: ["Κάποιος", (w) => `${w}: νέα απάντηση στην ανάρτησή σου`, (w) => `${w}: like στην ανάρτησή σου`, (w) => `${w}: like στην απάντησή σου`, (n) => `Σε ${n} άτομα άρεσε η ανάρτησή σου`, (n) => `Σε ${n} άτομα άρεσε η απάντησή σου`],
+  es: ["Alguien", (w) => `${w} respondió a tu publicación`, (w) => `A ${w} le gustó tu publicación`, (w) => `A ${w} le gustó tu respuesta`, (n) => `A ${n} personas les gustó tu publicación`, (n) => `A ${n} personas les gustó tu respuesta`],
+  pt: ["Alguém", (w) => `${w} respondeu à sua publicação`, (w) => `${w} curtiu sua publicação`, (w) => `${w} curtiu sua resposta`, (n) => `${n} pessoas curtiram sua publicação`, (n) => `${n} pessoas curtiram sua resposta`],
+  it: ["Qualcuno", (w) => `${w} ha risposto al tuo post`, (w) => `A ${w} piace il tuo post`, (w) => `A ${w} piace la tua risposta`, (n) => `A ${n} persone piace il tuo post`, (n) => `A ${n} persone piace la tua risposta`],
+  fr: ["Quelqu'un", (w) => `${w} a répondu à votre publication`, (w) => `${w} a aimé votre publication`, (w) => `${w} a aimé votre réponse`, (n) => `${n} personnes ont aimé votre publication`, (n) => `${n} personnes ont aimé votre réponse`],
+  de: ["Jemand", (w) => `${w} hat auf deinen Beitrag geantwortet`, (w) => `${w} mag deinen Beitrag`, (w) => `${w} mag deine Antwort`, (n) => `${n} Personen gefällt dein Beitrag`, (n) => `${n} Personen gefällt deine Antwort`],
+  pl: ["Ktoś", (w) => `${w} odpowiedział(a) na Twój post`, (w) => `${w} polubił(a) Twój post`, (w) => `${w} polubił(a) Twoją odpowiedź`, (n) => `Twój post polubiło ${n} osób`, (n) => `Twoją odpowiedź polubiło ${n} osób`],
+  tr: ["Biri", (w) => `${w} gönderine yanıt verdi`, (w) => `${w} gönderini beğendi`, (w) => `${w} yanıtını beğendi`, (n) => `${n} kişi gönderini beğendi`, (n) => `${n} kişi yanıtını beğendi`],
+  id: ["Seseorang", (w) => `${w} membalas postinganmu`, (w) => `${w} menyukai postinganmu`, (w) => `${w} menyukai balasanmu`, (n) => `${n} orang menyukai postinganmu`, (n) => `${n} orang menyukai balasanmu`],
+  ru: ["Кто-то", (w) => `${w} ответил(а) на ваш пост`, (w) => `${w} оценил(а) ваш пост`, (w) => `${w} оценил(а) ваш ответ`, (n) => `Ваш пост понравился: ${n}`, (n) => `Ваш ответ понравился: ${n}`],
+  uk: ["Хтось", (w) => `${w} відповів(ла) на ваш допис`, (w) => `${w} вподобав(ла) ваш допис`, (w) => `${w} вподобав(ла) вашу відповідь`, (n) => `Ваш допис сподобався: ${n}`, (n) => `Ваша відповідь сподобалася: ${n}`],
+  ar: ["شخص ما", (w) => `ردّ ${w} على منشورك`, (w) => `أعجب ${w} بمنشورك`, (w) => `أعجب ${w} بردّك`, (n) => `أعجب ${n} أشخاص بمنشورك`, (n) => `أعجب ${n} أشخاص بردّك`],
+  hi: ["किसी ने", (w) => `${w} ने आपकी पोस्ट का जवाब दिया`, (w) => `${w} को आपकी पोस्ट पसंद आई`, (w) => `${w} को आपका जवाब पसंद आया`, (n) => `${n} लोगों को आपकी पोस्ट पसंद आई`, (n) => `${n} लोगों को आपका जवाब पसंद आया`],
+};
+async function langOfUser(userId) {
+  const { rows } = await getPool().query(
+    "select raw_user_meta_data->>'language' as l, raw_user_meta_data->'acquisition'->>'locale' as loc from auth.users where id = $1::uuid", [userId]);
+  for (const v of [rows[0]?.l, rows[0]?.loc]) { const l = String(v || "").slice(0, 2).toLowerCase(); if (PUSH_T[l]) return l; }
+  return "en";
+}
+
 const LIKE_PUSH_GAP_MIN = 10; // at most one push per post for likes in this window; replies always push
 
 let ready = null;
@@ -204,12 +228,14 @@ async function notifyPostOwner({ supabase, push }, { kind, actorId, postId, owne
   const who = (await authors([actorId])).get(actorId);
   const target = (await pool.query("select body, parent_id from live_posts where id = $1", [postId])).rows[0];
   if (!target) return;
+  const T = PUSH_T[await langOfUser(ownerId).catch(() => "en")] || PUSH_T.en;
+  const name = who?.name || T[0];
   let title;
-  if (kind === "reply") title = `${who?.name || "Someone"} replied to your post`;
+  if (kind === "reply") title = T[1](name);
   else {
     const n = (await pool.query("select count(*)::int as n from live_notifications where user_id = $1 and kind = 'like' and post_id = $2 and read_at is null", [ownerId, postId])).rows[0].n;
-    const thing = target.parent_id ? "reply" : "post";
-    title = n > 1 ? `${n} people liked your ${thing}` : `${who?.name || "Someone"} liked your ${thing}`;
+    const isReply = !!target.parent_id;
+    title = n > 1 ? T[isReply ? 5 : 4](n) : T[isReply ? 3 : 2](name);
   }
   await pool.query("update live_notifications set pushed = true where id = $1", [ins.rows[0].id]);
   await pushTo(push, supabase, ownerId, { title, body: `“${snippet(target.body)}”`, data: { type: "live_post", postId: String(openId) } });
