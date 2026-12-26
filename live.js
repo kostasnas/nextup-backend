@@ -63,6 +63,35 @@ async function langOfUser(userId) {
   return "en";
 }
 
+const EDIT_WINDOW_MIN = 30; // a post or reply can be edited by its author for this long after it was posted
+const TRANSLATE_PER_MIN = 30;
+
+// One image or one GIF per post. Images: the app uploads them to our Supabase bucket (the sender's own folder);
+// GIFs: Giphy's CDN only. Images are checked by the vision model; one that can't be checked is not published.
+function pickImage(userId, b) {
+  const { checkImageUrl, checkGifUrl } = require("./commsWrite");
+  if (b?.gifUrl) { const g = checkGifUrl(b.gifUrl); return g ? { url: g.url, kind: "gif" } : { bad: true }; }
+  if (b?.imageUrl) { const i = checkImageUrl(userId, b.imageUrl); return i ? { url: i.url, kind: "image" } : { bad: true }; }
+  return null;
+}
+async function checkPicture(res, image) {
+  if (!image || image.kind !== "image") return true;
+  const { moderateImage } = require("./commsModeration");
+  const im = await moderateImage(image.url);
+  if (im.ok) return true;
+  if (im.unavailable) { fail(res, 503, "Images can't be checked right now. Try again later.", "image_unavailable"); return false; }
+  console.warn("Live image blocked by moderation:", im.reason || "unspecified");
+  fail(res, 422, "Not published.", "image_blocked");
+  return false;
+}
+const translateHits = new Map();
+function translateLimited(userId) {
+  const now = Date.now();
+  const arr = (translateHits.get(userId) || []).filter((t) => now - t < 60000);
+  if (arr.length >= TRANSLATE_PER_MIN) { translateHits.set(userId, arr); return true; }
+  arr.push(now); translateHits.set(userId, arr); return false;
+}
+
 const LIKE_PUSH_GAP_MIN = 10; // at most one push per post for likes in this window; replies always push
 
 let ready = null;
@@ -119,6 +148,19 @@ function ensureTables() {
         user_id uuid primary key,
         notifications boolean not null default true
       );
+      alter table live_posts add column if not exists image_url text;
+      alter table live_posts add column if not exists image_kind text;
+      alter table live_posts add column if not exists edited_at timestamptz;
+      alter table live_posts add column if not exists original_body text;
+      alter table live_posts add column if not exists original_image text;
+      create table if not exists live_translations (
+        post_id bigint not null references live_posts(id) on delete cascade,
+        lang text not null,
+        text text not null,
+        created_at timestamptz not null default now(),
+        primary key (post_id, lang)
+      );
+      alter table live_translations enable row level security;
       alter table live_notifications enable row level security;
       alter table live_settings enable row level security;
       alter table live_posts enable row level security;
@@ -159,7 +201,7 @@ async function authors(ids) {
 }
 
 const POST_COLS = `p.id, p.user_id, p.parent_id, p.body, p.spoiler, p.title_kind, p.title_tmdb_id, p.title_name, p.title_poster,
-  p.is_pinned, p.created_at,
+  p.is_pinned, p.created_at, p.image_url, p.image_kind, p.edited_at, p.language, p.original_body, p.original_image,
   (select count(*) from live_likes l where l.post_id = p.id)::int as likes,
   exists(select 1 from live_likes l where l.post_id = p.id and l.user_id = $1) as liked,
   (select count(*) from live_posts r where r.parent_id = p.id and not r.hidden)::int as replies,
@@ -176,12 +218,16 @@ async function shape(rows, viewerId, admin) {
     title: r.title_tmdb_id ? { kind: r.title_kind, tmdbId: r.title_tmdb_id, name: r.title_name, posterPath: r.title_poster } : null,
     pinned: r.is_pinned,
     createdAt: r.created_at,
+    image: r.image_url ? { url: r.image_url, kind: r.image_kind || "image" } : null,
+    editedAt: r.edited_at || null,
+    language: r.language && r.language !== "unknown" ? r.language : null,
+    editableUntil: r.user_id === viewerId ? new Date(new Date(r.created_at).getTime() + EDIT_WINDOW_MIN * 60000).toISOString() : null,
     author: who.get(r.user_id) || { id: r.user_id, name: "Someone", username: null, avatarUrl: null },
     likes: r.likes,
     liked: r.liked,
     replies: r.replies,
     mine: r.user_id === viewerId,
-    ...(admin ? { reports: r.reports } : {}),
+    ...(admin ? { reports: r.reports, ...(r.edited_at ? { original: { body: r.original_body, image: r.original_image } } : {}) } : {}),
   }));
 }
 
@@ -226,7 +272,7 @@ async function notifyPostOwner({ supabase, push }, { kind, actorId, postId, owne
   }
   if (!send) return;
   const who = (await authors([actorId])).get(actorId);
-  const target = (await pool.query("select body, parent_id from live_posts where id = $1", [postId])).rows[0];
+  const target = (await pool.query("select body, parent_id, image_url from live_posts where id = $1", [postId])).rows[0];
   if (!target) return;
   const T = PUSH_T[await langOfUser(ownerId).catch(() => "en")] || PUSH_T.en;
   const name = who?.name || T[0];
@@ -238,8 +284,21 @@ async function notifyPostOwner({ supabase, push }, { kind, actorId, postId, owne
     title = n > 1 ? T[isReply ? 5 : 4](n) : T[isReply ? 3 : 2](name);
   }
   await pool.query("update live_notifications set pushed = true where id = $1", [ins.rows[0].id]);
-  await pushTo(push, supabase, ownerId, { title, body: `“${snippet(target.body)}”`, data: { type: "live_post", postId: String(openId) } });
+  await pushTo(push, supabase, ownerId, { title, body: `“${bodyOrPhoto(target.body, target.image_url)}”`, data: { type: "live_post", postId: String(openId) } });
 }
+
+// Text check shared by new posts and edits. A post with an image may have no text. Returns { text, language } or null
+// (the error was already sent).
+async function moderateBody(res, text, image) {
+  if (!text && image) return { text: "", language: null };
+  const mod = await moderateLive(text);
+  if (mod.ok) return mod;
+  if (mod.code === "unavailable") fail(res, 503, "Couldn't post right now. Check your internet connection and try again.", "unavailable");
+  else if (mod.code === "blocked") fail(res, 422, "Not published.", "blocked", { category: mod.category });
+  else fail(res, 400, mod.reason || "That post can't be published.", "invalid");
+  return null;
+}
+const bodyOrPhoto = (body, img) => (String(body || "").trim() ? snippet(body) : img ? "📷" : "");
 
 const REASON_LABEL = { spam: "Spam", harassment: "Insult or harassment", hateful: "Hateful or sexual content", spoiler: "Unmarked spoiler", other: "Other" };
 async function notifyAdmins({ supabase, push }, title, body) {
@@ -365,15 +424,16 @@ function mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser })
     }
 
     const text = typeof req.body?.body === "string" ? req.body.body.trim() : "";
-    const dup = await pool.query("select 1 from live_posts where user_id = $1 and body = $2 and created_at > now() - interval '10 minutes' limit 1", [req.userId, text]);
-    if (dup.rows.length) return fail(res, 409, "You already posted that.", "duplicate");
-
-    const mod = await moderateLive(text);
-    if (!mod.ok) {
-      if (mod.code === "unavailable") return fail(res, 503, "Couldn't post right now. Check your internet connection and try again.", "unavailable");
-      if (mod.code === "blocked") return fail(res, 422, "Not published.", "blocked", { category: mod.category });
-      return fail(res, 400, mod.reason || "That post can't be published.", "invalid");
+    const image = pickImage(req.userId, req.body);
+    if (image?.bad) return fail(res, 400, "That image can't be posted.", "bad_image");
+    if (text) {
+      const dup = await pool.query("select 1 from live_posts where user_id = $1 and body = $2 and created_at > now() - interval '10 minutes' limit 1", [req.userId, text]);
+      if (dup.rows.length) return fail(res, 409, "You already posted that.", "duplicate");
     }
+
+    const mod = await moderateBody(res, text, image);
+    if (!mod) return;
+    if (!(await checkPicture(res, image))) return;
 
     let title = null;
     const t = req.body?.title;
@@ -383,10 +443,10 @@ function mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser })
     const pinned = !isReply && req.body?.pinned === true && isAdmin(req.userEmail);
     if (pinned) await pool.query("update live_posts set is_pinned = false where is_pinned");
     const ins = await pool.query(
-      `insert into live_posts (user_id, parent_id, body, spoiler, title_kind, title_tmdb_id, title_name, title_poster, is_pinned, language)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
+      `insert into live_posts (user_id, parent_id, body, spoiler, title_kind, title_tmdb_id, title_name, title_poster, is_pinned, language, image_url, image_kind)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
       [req.userId, parentId, mod.text, !isReply && req.body?.spoiler === true, title?.kind || null, title?.tmdbId || null, title?.name || null,
-        title?.posterPath || null, pinned, mod.language]);
+        title?.posterPath || null, pinned, mod.language, image?.url || null, image?.kind || null]);
     if (isReply) {
       const owner = (await pool.query("select user_id from live_posts where id = $1", [parentId])).rows[0]?.user_id;
       notifyPostOwner(ctx, { kind: "reply", actorId: req.userId, postId: parentId, ownerId: owner, openId: parentId, replyId: ins.rows[0].id })
@@ -403,6 +463,64 @@ function mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser })
       : await getPool().query("delete from live_posts where id = $1 and user_id = $2 returning id", [req.params.id, req.userId]);
     if (!r.rows.length) return fail(res, 404, "Post not found");
     res.json({ ok: true });
+  }));
+
+  // Edit: the author only, within EDIT_WINDOW_MIN of posting. Text and image are checked again. The first version is
+  // kept (original_body / original_image) so admins see what was reported. Cached translations are dropped.
+  app.patch("/live/posts/:id", gate, asyncHandler(async (req, res) => {
+    if (!POST_ID_RE.test(req.params.id)) return fail(res, 404, "Post not found");
+    const pool = getPool();
+    const cur = (await pool.query(
+      "select id, parent_id, body, image_url, created_at from live_posts where id = $1 and user_id = $2 and not hidden", [req.params.id, req.userId])).rows[0];
+    if (!cur) return fail(res, 404, "Post not found");
+    if (Date.now() - new Date(cur.created_at).getTime() > EDIT_WINDOW_MIN * 60000) return fail(res, 403, "This can't be edited anymore.", "edit_closed");
+    const isReply = cur.parent_id != null;
+    const text = typeof req.body?.body === "string" ? req.body.body.trim() : "";
+    const image = pickImage(req.userId, req.body);
+    if (image?.bad) return fail(res, 400, "That image can't be posted.", "bad_image");
+    const mod = await moderateBody(res, text, image);
+    if (!mod) return;
+    if (image && image.url !== cur.image_url && !(await checkPicture(res, image))) return;
+    let title = null;
+    const t = req.body?.title;
+    if (!isReply && t && (t.kind === "tv" || t.kind === "movie") && Number.isInteger(t.tmdbId) && t.tmdbId > 0 && cleanName(t.name)) {
+      title = { kind: t.kind, tmdbId: t.tmdbId, name: cleanName(t.name), posterPath: cleanPoster(t.posterPath) };
+    }
+    const changed = mod.text !== cur.body || (image?.url || null) !== (cur.image_url || null);
+    await pool.query(
+      `update live_posts set body = $2, image_url = $3, image_kind = $4, language = $5, spoiler = $6,
+              title_kind = $7, title_tmdb_id = $8, title_name = $9, title_poster = $10,
+              original_body = case when $11 then coalesce(original_body, body) else original_body end,
+              original_image = case when $11 and edited_at is null then image_url else original_image end,
+              edited_at = case when $11 then now() else edited_at end
+        where id = $1`,
+      [cur.id, mod.text, image?.url || null, image?.kind || null, mod.language, !isReply && req.body?.spoiler === true,
+        title?.kind || null, title?.tmdbId || null, title?.name || null, title?.posterPath || null, changed]);
+    if (changed) await pool.query("delete from live_translations where post_id = $1", [cur.id]);
+    const row = await pool.query(`select ${POST_COLS} from live_posts p where p.id = $2`, [req.userId, cur.id]);
+    res.json({ post: (await shape(row.rows, req.userId, isAdmin(req.userEmail)))[0] });
+  }));
+
+  // Translate a post or reply into the reader's app language. Remembered per post + language.
+  app.post("/live/posts/:id/translate", gate, asyncHandler(async (req, res) => {
+    if (!POST_ID_RE.test(req.params.id)) return fail(res, 404, "Post not found");
+    const { translateText, LANGS } = require("./commentTranslate");
+    const lang = String(req.body?.lang || "").toLowerCase().slice(0, 2);
+    if (!LANGS[lang]) return fail(res, 400, "Unsupported language");
+    const pool = getPool();
+    const p = (await pool.query(`select p.id, p.body, p.language from live_posts p where p.id = $2 and not p.hidden and ${NOT_BLOCKED}`, [req.userId, req.params.id])).rows[0];
+    if (!p || !String(p.body || "").trim()) return fail(res, 404, "Post not found");
+    const hit = (await pool.query("select text from live_translations where post_id = $1 and lang = $2", [p.id, lang])).rows[0];
+    if (hit) return res.json({ text: hit.text, source: p.language || null });
+    if (translateLimited(req.userId)) return fail(res, 429, "Too many translations, try again in a minute", "slow_down");
+    let r;
+    try { r = await translateText(p.body, lang); } catch (e) {
+      console.error("Live translate failed:", e.message);
+      return fail(res, e.status || 503, "Translation isn't available right now.", "unavailable");
+    }
+    const out = r.same ? p.body : r.translation;
+    await pool.query("insert into live_translations (post_id, lang, text) values ($1,$2,$3) on conflict (post_id, lang) do update set text = excluded.text", [p.id, lang, out]);
+    res.json({ text: out, source: r.source || p.language || null });
   }));
 
   app.put("/live/posts/:id/like", gate, asyncHandler(async (req, res) => {
@@ -433,8 +551,8 @@ function mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser })
     const ins = await pool.query("insert into live_reports (post_id, reporter_id, reason) values ($1,$2,$3) on conflict do nothing returning post_id", [req.params.id, req.userId, reason]);
     if (!ins.rows.length) return res.json({ reported: true, already: true });
     const n = (await pool.query("select count(*)::int as n from live_reports where post_id = $1 and resolved_at is null", [req.params.id])).rows[0].n;
-    const text = (await pool.query("select body from live_posts where id = $1", [req.params.id])).rows[0]?.body;
-    const line = `“${snippet(text, 60)}” (${REASON_LABEL[reason]})`;
+    const pr = (await pool.query("select body, image_url from live_posts where id = $1", [req.params.id])).rows[0];
+    const line = `“${String(pr?.body || "").trim() ? snippet(pr.body, 60) : pr?.image_url ? "📷" : ""}” (${REASON_LABEL[reason]})`;
     if (n >= HIDE_AT_REPORTS) {
       const was = await pool.query("update live_posts set hidden = true where id = $1 and not hidden returning id", [req.params.id]);
       console.warn(`Live post ${req.params.id} hidden after ${n} reports`);
@@ -451,7 +569,7 @@ function mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser })
     const pool = getPool();
     const { rows } = await pool.query(`${NOTIF_GROUPS} order by max(n.id) desc limit 50`, [req.userId]);
     const who = await authors(rows.flatMap((r) => r.actors));
-    const bodies = new Map((await pool.query("select id, body, parent_id from live_posts where id = any($1::bigint[])", [rows.map((r) => r.post_id)])).rows.map((r) => [String(r.id), r]));
+    const bodies = new Map((await pool.query("select id, body, parent_id, image_url from live_posts where id = any($1::bigint[])", [rows.map((r) => r.post_id)])).rows.map((r) => [String(r.id), r]));
     const items = rows.map((r) => {
       const t = bodies.get(String(r.post_id));
       return {
@@ -462,7 +580,7 @@ function mountLive(app, { requireAuth, asyncHandler, supabase, sendPushToUser })
         actors: r.actors.map((a) => who.get(a)?.name || "Someone"),
         actorAvatars: r.actors.map((a) => who.get(a)?.avatarUrl || null),
         openId: String(r.open_id),
-        snippet: snippet(t?.body),
+        snippet: bodyOrPhoto(t?.body, t?.image_url),
         createdAt: r.created_at,
         unread: r.unread,
       };

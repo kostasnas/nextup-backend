@@ -337,4 +337,4 @@ function mountCommsWrite(app, { requireAuth, asyncHandler }) {
   }));
 }
 
-module.exports = { checkImageUrl, mountCommsWrite };
+module.exports = { checkImageUrl, checkGifUrl, mountCommsWrite };
