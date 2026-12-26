@@ -4,7 +4,8 @@
 //    aired episode they have not ticked in a show they are watching (same list as the app's "ready to watch").
 //    People with no shows are left out. Test accounts and anyone who unsubscribed are left out.
 //  - People with no push token also get a box: tap the bell on a show to get notified.
-//  - What: the total, up to 3 shows (most episodes first) with poster, next episode and count, a button to the app.
+//  - What: the total (a number only up to 50), up to 3 shows in Continue-watching order with poster and next episode.
+//    Links go to Google Play (its Open button opens the app; no App Links yet), plus a small link to the web app.
 //  - Right after deploy the developer gets a preview (Greek and English) built from his own shows.
 //  - Each person is written to push_nudge_log (kind "waiting_email_2026_12_26") before the send: never twice.
 //  - Unsubscribe link and page are the ones from xmasEmail.js.
@@ -61,6 +62,25 @@ const BELL = {
   hi: ["नए एपिसोड मिस न करें", "Scenera खोलें और किसी भी शो पर घंटी दबाएँ, नया एपिसोड आते ही हम आपको बताएँगे।"],
 };
 
+// Headline when there are more than 50, and the small link under the button.
+const MANY = {
+  en: ["New episodes are waiting for you", "or continue on the web"],
+  el: ["Σε περιμένουν νέα επεισόδια", "ή συνέχισε στο web"],
+  es: ["Te esperan nuevos episodios", "o continúa en la web"],
+  pt: ["Novos episódios estão esperando por você", "ou continue na web"],
+  it: ["Ti aspettano nuovi episodi", "oppure continua sul web"],
+  fr: ["De nouveaux épisodes vous attendent", "ou continuez sur le web"],
+  de: ["Neue Folgen warten auf dich", "oder im Web weitermachen"],
+  pl: ["Czekają na Ciebie nowe odcinki", "lub kontynuuj w przeglądarce"],
+  tr: ["Seni yeni bölümler bekliyor", "ya da web'de devam et"],
+  id: ["Episode baru menunggumu", "atau lanjutkan di web"],
+  ru: ["Вас ждут новые серии", "или продолжить в браузере"],
+  uk: ["На вас чекають нові серії", "або продовжити в браузері"],
+  ar: ["حلقات جديدة بانتظارك", "أو تابع على الويب"],
+  hi: ["नए एपिसोड आपका इंतज़ार कर रहे हैं", "या वेब पर जारी रखें"],
+};
+const PLAY = "https://play.google.com/store/apps/details?id=com.scenera.app&referrer=utm_source%3Demail%26utm_medium%3Dwaiting_2026_12";
+
 // heading(n, word), hello with name, hello without, intro, "Next", button
 const W = {
   en: [(n, w) => `${n} ${w} ${n === 1 ? "is" : "are"} waiting for you`, (x) => `Hi ${x}!`, "Hi!", "Your shows keep going. Here's where you left off:", "Next", "Continue on Scenera"],
@@ -85,23 +105,24 @@ async function waitingFor(userId) {
        from public.get_ready_to_watch_by_show($1::uuid, current_date)`,
     [userId]
   );
-  return rows.sort((a, b) => b.gap_count - a.gap_count);
+  return rows; // already in "Continue watching" order: most recently watched first
 }
 
 function buildEmail(lang, userId, name, shows, noPush) {
   const w = W[lang] || W.en;
   const xt = XT[lang] || XT.en;
   const total = shows.reduce((s, r) => s + r.gap_count, 0);
-  const heading = w[0](total, ep(lang, total), one(lang, total));
+  const many = MANY[lang] || MANY.en;
+  const heading = total > 50 ? many[0] : w[0](total, ep(lang, total), one(lang, total));
   const hello = name ? w[1](name) : w[2];
   const dir = lang === "ar" ? "rtl" : "ltr";
   const unsub = unsubUrl(userId, lang);
   const top = shows.slice(0, 3);
   const bell = BELL[lang] || BELL.en;
   const row = (s) => {
-    const link = `${SITE}/t/show/${s.tmdb_id}?${UTM}`;
+    const link = PLAY;
     const poster = s.poster_path ? `https://image.tmdb.org/t/p/w154${s.poster_path}` : null;
-    const next = `${w[4]}: S${s.season_number}E${s.episode_number} · ${s.gap_count} ${ep(lang, s.gap_count)}`;
+    const next = `${w[4]}: S${s.season_number}E${s.episode_number}`;
     return `<tr><td style="padding:6px 0"><a href="${link}" style="text-decoration:none;color:#1a1a1a"><table role="presentation" cellpadding="0" cellspacing="0"><tr>
 <td width="62" valign="middle">${poster ? `<img src="${poster}" width="56" alt="${esc(s.title)}" style="display:block;width:56px;height:auto;border-radius:6px;border:0">` : ""}</td>
 <td valign="middle" style="padding:0 12px"><div style="font-size:16px;font-weight:bold">${esc(s.title)}</div><div style="font-size:14px;color:#6b6b6b;margin-top:2px">${esc(next)}</div></td>
@@ -118,15 +139,16 @@ function buildEmail(lang, userId, name, shows, noPush) {
 </td></tr>
 <tr><td style="padding:8px 20px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${top.map(row).join("")}</table></td></tr>
 <tr><td align="center" style="padding:12px 20px 22px">
-  <a href="${SITE}/app?${UTM}" style="display:inline-block;background:#D8344B;color:#ffffff;text-decoration:none;font-size:16px;font-weight:bold;padding:14px 28px;border-radius:8px">${esc(w[5])}</a>
+  <a href="${PLAY}" style="display:inline-block;background:#D8344B;color:#ffffff;text-decoration:none;font-size:16px;font-weight:bold;padding:14px 28px;border-radius:8px">${esc(w[5])}</a>
+  <div style="margin-top:10px;font-size:13px"><a href="${SITE}/app?${UTM}" style="color:#6b6b6b;text-decoration:underline">${esc(many[1])}</a></div>
 </td></tr>
-${noPush ? `<tr><td style="padding:0 20px 20px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FFF6D6;border-radius:8px"><tr><td style="padding:14px 16px">
+${noPush ? `<tr><td style="padding:0 20px 20px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FFF6D6;border-radius:8px"><tr><td style="padding:14px 16px"><a href="${PLAY}" style="text-decoration:none;display:block">
   <div style="font-size:15px;font-weight:bold;color:#5c4400">🔔 ${esc(bell[0])}</div>
   <div style="font-size:14px;line-height:1.5;color:#5c4400;margin-top:4px">${esc(bell[1])}</div>
-</td></tr></table></td></tr>` : ""}
+</a></td></tr></table></td></tr>` : ""}
 <tr><td style="padding:14px 20px;border-top:1px solid #eeeeee;font-size:12px;color:#8a8a8a">${esc(xt[5])} <a href="${unsub}" style="color:#8a8a8a;text-decoration:underline">${esc(xt[6])}</a></td></tr>
 </table></td></tr></table></body></html>`;
-  const text = `${heading}\n\n${hello} ${w[3]}\n\n${top.map((s) => `- ${s.title}: S${s.season_number}E${s.episode_number} (${s.gap_count}) ${SITE}/t/show/${s.tmdb_id}`).join("\n")}\n\n${w[5]}: ${SITE}/app${noPush ? `\n\n${bell[0]}: ${bell[1]}` : ""}\n\n${xt[5]} ${xt[6]}: ${unsub}`;
+  const text = `${heading}\n\n${hello} ${w[3]}\n\n${top.map((s) => `- ${s.title}: S${s.season_number}E${s.episode_number}`).join("\n")}\n\n${w[5]}: ${PLAY}\n${many[1]}: ${SITE}/app${noPush ? `\n\n${bell[0]}: ${bell[1]}` : ""}\n\n${xt[5]} ${xt[6]}: ${unsub}`;
   return { subject: `${heading} 🎬`, html, text, unsub };
 }
 
@@ -156,7 +178,7 @@ async function run() {
   try {
     const now = Date.now();
     if (now > END) return;
-    if (await claim(ADMIN, `${KIND}_preview`)) {
+    if (await claim(ADMIN, `${KIND}_preview2`)) {
       const { rows: [me] } = await pool.query(`select email, raw_user_meta_data->>'display_name' as name from auth.users where id = $1::uuid`, [ADMIN]);
       const shows = await waitingFor(ADMIN);
       if (shows.length) {
