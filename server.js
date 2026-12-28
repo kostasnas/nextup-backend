@@ -1299,9 +1299,11 @@ app.post(
   })
 );
 
-const REQUIRED_FILES = ["user_tv_show_data.csv", "show_seen_episode_latest.csv", "followed_tv_show.csv", "tv_show_rate.csv"];
+// tv_show_rate.csv holds show ratings only; newer exports from people who never rated a show don't include it
+// (seen 28 Dec 2026: a 68-file export without it was refused). The parser treats a missing file as empty.
+const REQUIRED_FILES = ["user_tv_show_data.csv", "show_seen_episode_latest.csv", "followed_tv_show.csv"];
 const OPTIONAL_FILES = [
-  "seen_episode_source.csv", "episode_emotion.csv", "tracking-prod-records-v2.csv",
+  "tv_show_rate.csv", "seen_episode_source.csv", "episode_emotion.csv", "tracking-prod-records-v2.csv",
   "seen_movie.csv", "seen_movie_source.csv", "movie_seen.csv", "user_movie_data.csv",
 ];
 
