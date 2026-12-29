@@ -3331,6 +3331,7 @@ app.get("/account/export.zip", requireAuth, asyncHandler(async (req, res) => {
 // cards (page at /tools/release-cards). Public TMDB data only, cached.
 mountReleaseCards(app, asyncHandler);
 require("./xmasGreeting").mountXmas(app, supabase); // one-off Christmas greeting, 24 Dec 2026 20:00 Athens
+require("./newYearGreeting").mountNewYear(app, supabase); // one-off New Year greeting, 1 Jan 2027 12:00 Athens, push with picture
 require("./xmasEmail").mountXmasEmail(app); // one-off Christmas email, 25 Dec 2026 18:00 Athens, to people with no push
 require("./waitingEmail").mountWaitingEmail(); // one-off email, 26 Dec 2026 20:00 Athens: "N episodes are waiting for you" to new people away 3 days
 require("./yearEmail").mountYearEmail(supabase, (...a) => sendPushToUser(...a)); // "Your 2026 on Scenera": 30 + 31 Dec 2026 19:00 Athens, email (90/day, no push) + push on 30 Dec
