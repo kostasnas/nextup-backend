@@ -35,7 +35,9 @@ const T = {
 
 function message(lang) {
   const [title, body] = T[lang] || T.en;
-  return { title, body, imageUrl: `${BASE}/newyear/2027.jpg`, data: { type: "newyear_2027" } };
+  // Served from scenera.online (Vercel CDN, always warm): the first preview from Render, sent while it was
+  // restarting, reached the Android app without its picture.
+  return { title, body, imageUrl: "https://scenera.online/newyear-2027.jpg", data: { type: "newyear_2027" } };
 }
 
 async function claim(userId, kind) {
@@ -55,7 +57,7 @@ async function run(supabase) {
     ensureInitialized();
     const now = Date.now();
     if (now < START) {
-      if (await claim(ADMIN, `${KIND}_preview`)) {
+      if (await claim(ADMIN, `${KIND}_preview2`)) {
         for (const l of ["el", "en"]) await sendPushToUser(supabase, ADMIN, message(l)).catch(() => {});
         console.log("New Year greeting: preview sent to the developer");
       }
@@ -94,7 +96,7 @@ function mountNewYear(app, supabase) {
     res.sendFile(file);
   });
   if (Date.now() < END) {
-    setTimeout(() => run(supabase), 25000);
+    setTimeout(() => run(supabase), 120000); // well after start-up
     setInterval(() => run(supabase), 60000).unref();
   }
 }
