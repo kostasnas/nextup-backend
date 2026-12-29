@@ -137,9 +137,12 @@ async function sendEmail(to, userId, lang, r) {
   if (!res.ok) throw new Error(`Resend ${res.status}: ${body?.message || "error"}`);
 }
 
-async function sendPush(supabase, sendPushToUser, userId, lang) {
+// The picture is the poster of the person's #1 series of the year (as other pushes use a poster).
+async function sendPush(supabase, sendPushToUser, userId, lang, r) {
   const [title, body] = P[lang] || P.en;
-  await Promise.resolve(sendPushToUser(supabase, userId, { title, body, data: { type: "year_2026" } })).catch(() => {});
+  const poster = r?.top5?.find((x) => x.posterPath)?.posterPath;
+  const imageUrl = poster ? `https://image.tmdb.org/t/p/w500${poster}` : undefined;
+  await Promise.resolve(sendPushToUser(supabase, userId, { title, body, imageUrl, data: { type: "year_2026" } })).catch(() => {});
 }
 
 const wait = (ms) => new Promise((res) => setTimeout(res, ms));
@@ -182,8 +185,12 @@ async function run(supabase, sendPushToUser) {
       if (r && me?.email && process.env.RESEND_API_KEY) {
         for (const l of ["el", "en"]) { await sendEmail(me.email, ADMIN, l, r).catch((e) => console.error("Year email preview:", e.message)); await wait(700); }
       }
-      try { ensureInitialized(); await sendPush(supabase, sendPushToUser, ADMIN, "el"); } catch { /* ignore */ }
       console.log(`Year email: preview sent to the developer (${r ? "with numbers" : "no Rewind for this account"})`);
+    }
+
+    // Push preview for the developer (with the picture), once.
+    if (await claim(ADMIN, `${PUSH_KIND}_preview2`)) {
+      try { ensureInitialized(); await sendPush(supabase, sendPushToUser, ADMIN, "el", await rewindOf(ADMIN).catch(() => null)); } catch { /* ignore */ }
     }
 
     // Push, 30 Dec.
@@ -193,9 +200,10 @@ async function run(supabase, sendPushToUser) {
       let sent = 0;
       for (const p of rows) {
         if (!p.has_push || TEST.test(p.email || "")) continue;
-        if (!(await eligible(p.user_id))) continue;
+        const r = await eligible(p.user_id);
+        if (!r) continue;
         if (!(await claim(p.user_id, PUSH_KIND))) continue;
-        await sendPush(supabase, sendPushToUser, p.user_id, langOf(p.language, p.locale));
+        await sendPush(supabase, sendPushToUser, p.user_id, langOf(p.language, p.locale), r);
         sent++;
         await wait(60);
       }
