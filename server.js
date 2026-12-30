@@ -552,6 +552,42 @@ app.delete("/episodes/:id/rewatch", requireAuth, asyncHandler(async (req, res) =
   res.json(result);
 }));
 
+// Change when episodes were watched: one episode, or a whole season ({ episodeId } or { showTmdbId, season }).
+// date = "YYYY-MM-DD" in the person's own day; stored at noon UTC so it stays on that day in any time zone.
+// Not in the future (1 day of slack for time zones), not before the episode aired.
+app.patch("/episodes/watched-date", requireAuth, asyncHandler(async (req, res) => {
+  const { episodeId, showTmdbId, season, date } = req.body || {};
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) return res.status(400).json({ error: "bad_date" });
+  const at = new Date(`${date}T12:00:00Z`);
+  if (isNaN(at) || at.getTime() > Date.now() + 36 * 3600e3) return res.status(400).json({ error: "future_date" });
+  let eps = [];
+  if (episodeId) {
+    const { data } = await supabase.from("episodes").select("id, air_date").eq("id", episodeId);
+    eps = data || [];
+  } else if (showTmdbId && Number.isInteger(Number(season))) {
+    const { data: show } = await supabase.from("shows").select("id").eq("tmdb_id", Number(showTmdbId)).maybeSingle();
+    if (show) {
+      const { data } = await supabase.from("episodes").select("id, air_date").eq("show_id", show.id).eq("season_number", Number(season));
+      eps = data || [];
+    }
+  } else return res.status(400).json({ error: "missing_target" });
+  if (!eps.length) return res.status(404).json({ error: "not_found" });
+  // Only episodes this person has marked as watched.
+  const { data: mine } = await supabase.from("watched_episodes").select("episode_id")
+    .eq("user_id", req.userId).in("episode_id", eps.map((e) => e.id));
+  const watched = new Set((mine || []).map((r) => r.episode_id));
+  const targets = eps.filter((e) => watched.has(e.id));
+  if (!targets.length) return res.status(404).json({ error: "not_watched" });
+  const tooEarly = targets.filter((e) => e.air_date && date < e.air_date);
+  if (episodeId && tooEarly.length) return res.status(400).json({ error: "before_air_date", airDate: tooEarly[0].air_date });
+  const ok = targets.filter((e) => !(e.air_date && date < e.air_date)).map((e) => e.id);
+  if (!ok.length) return res.status(400).json({ error: "before_air_date" });
+  const { error } = await supabase.from("watched_episodes").update({ watched_at: at.toISOString() })
+    .eq("user_id", req.userId).in("episode_id", ok);
+  if (error) throw error;
+  res.json({ updated: ok.length, skipped: targets.length - ok.length, watchedAt: at.toISOString() });
+}));
+
 // Movie watchlist — separate from the shows system entirely, since
 // movies have no episodes, just planned/watched.
 app.get("/movies", requireAuth, asyncHandler(async (req, res) => {
