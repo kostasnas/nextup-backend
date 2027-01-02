@@ -36,6 +36,27 @@ async function isBlocked(a, b) {
   return rows.length > 0;
 }
 
+// Follow requests and the "your profile is public" card are tried first by a few accounts (FOLLOW_V2_EMAILS,
+// comma-separated; "*" = everyone). Until then everyone else keeps the old rules: private profiles can't be
+// opened or followed at all.
+const V2_EMAILS = () => String(process.env.FOLLOW_V2_EMAILS || "knasiovas@gmail.com,brati.arieta@gmail.com")
+  .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+const v2Cache = new Map();
+async function isV2(userId) {
+  const list = V2_EMAILS();
+  if (list.includes("*")) return true;
+  if (v2Cache.has(userId)) return v2Cache.get(userId);
+  const { rows } = await getPool().query("select lower(email) as email from auth.users where id = $1", [userId]);
+  const yes = !!rows[0] && list.includes(rows[0].email);
+  v2Cache.set(userId, yes);
+  return yes;
+}
+
+async function isFollower(followerId, followedId) {
+  const { rows } = await getPool().query("select 1 from follows where follower_id = $1 and followed_id = $2", [followerId, followedId]);
+  return rows.length > 0;
+}
+
 async function readUser(userId) {
   const { rows } = await getPool().query(
     `select u.id,
@@ -93,18 +114,50 @@ function shortName(u) {
 }
 
 // The profile of someone else is only visible when it is public and nobody blocked anybody.
-async function readVisibleUser(viewerId, targetId) {
+// With follow requests (v2): a private profile stays fully visible to the followers it kept, and anyone else
+// sees only a small "private" card (name, avatar, @username) from which they can ask to follow.
+async function readAccess(viewerId, targetId) {
   const u = await readUser(targetId);
   if (!u) throw httpError(404, "Profile not found");
-  if (targetId === viewerId) return u;
-  if (!u.is_public) throw httpError(404, "Profile not found");
+  if (targetId === viewerId) return { u, level: "full" };
   if (await isBlocked(viewerId, targetId)) throw httpError(404, "Profile not found");
+  if (u.is_public) return { u, level: "full" };
+  if (await isV2(targetId)) {
+    if (await isFollower(viewerId, targetId)) return { u, level: "full" };
+    if (await isV2(viewerId)) return { u, level: "private" };
+  }
+  throw httpError(404, "Profile not found");
+}
+
+async function readVisibleUser(viewerId, targetId) {
+  const { u, level } = await readAccess(viewerId, targetId);
+  if (level !== "full") throw httpError(404, "Profile not found");
   return u;
 }
 
 async function getPublicProfile(viewerId, targetId) {
-  const u = await readVisibleUser(viewerId, targetId);
+  const { u, level } = await readAccess(viewerId, targetId);
   const pool = getPool();
+  const req = await pool.query("select 1 from follow_requests where requester_id = $1 and target_id = $2", [viewerId, targetId])
+    .catch(() => ({ rows: [] }));
+  const requested = req.rows.length > 0;
+  if (level === "private") {
+    const fy = await pool.query("select 1 from follows where follower_id = $2 and followed_id = $1", [viewerId, targetId]);
+    return {
+      id: u.id,
+      name: shortName(u),
+      avatarUrl: u.avatar_url || null,
+      coverUrl: null,
+      style: publicStyle(null),
+      username: u.username || null,
+      isPublic: false,
+      locked: true,
+      ticket: null,
+      followers: null,
+      following: null,
+      viewer: { isSelf: false, following: false, requested, followsYou: fy.rows.length > 0, friendStatus: null, canSeeActivity: false },
+    };
+  }
   const [counts, rel, friend, grant] = await Promise.all([
     pool.query(
       `select (select count(*)::int from follows where followed_id = $1) as followers,
@@ -135,6 +188,7 @@ async function getPublicProfile(viewerId, targetId) {
     style: publicStyle(u.profile_style),
     username: u.username || null,
     isPublic: !!u.is_public,
+    locked: false,
     ticket: tier ? { number: u.pioneer_number, tier, joined: u.created_at } : null,
     followers: counts.rows[0].followers,
     following: counts.rows[0].following,
@@ -144,13 +198,15 @@ async function getPublicProfile(viewerId, targetId) {
       followsYou: rel.rows[0].follows_you,
       friendStatus: conn ? conn.status : null, // "accepted" | "pending" | null
       canSeeActivity: grant.rows.length > 0, // the person lets the viewer see their activity
+      requested,
     },
   };
 }
 
 async function follow(supabase, viewerId, targetId) {
   if (viewerId === targetId) throw httpError(400, "You cannot follow yourself");
-  const u = await readVisibleUser(viewerId, targetId);
+  const { u, level } = await readAccess(viewerId, targetId);
+  if (level === "private") return requestFollow(supabase, viewerId, u);
   const { rows } = await getPool().query(
     "insert into follows (follower_id, followed_id) values ($1, $2) on conflict do nothing returning follower_id",
     [viewerId, targetId]
@@ -175,6 +231,117 @@ async function unfollow(viewerId, targetId) {
   await getPool().query("delete from follows where follower_id = $1 and followed_id = $2", [viewerId, targetId]);
   await getPool().query("delete from follow_activity_grants where owner_id = $2 and follower_id = $1", [viewerId, targetId]);
   return { ok: true, following: false };
+}
+
+// Asking to follow a private profile. Only the first request notifies (cancel + ask again can't spam).
+async function requestFollow(supabase, viewerId, target) {
+  const { rows } = await getPool().query(
+    "insert into follow_requests (requester_id, target_id) values ($1, $2) on conflict do nothing returning requester_id",
+    [viewerId, target.id]
+  );
+  if (rows.length > 0) {
+    const recent = await getPool().query(
+      "select 1 from notifications where user_id = $1 and type = 'follow_request' and data->>'userId' = $2 and created_at > now() - interval '1 day' limit 1",
+      [target.id, viewerId]
+    ).catch(() => ({ rows: [] }));
+    const me = await readUser(viewerId);
+    if (me && recent.rows.length === 0) {
+      const payload = {
+        title: "Follow request",
+        body: `${shortName(me)}${me.username ? ` (@${me.username})` : ""} wants to follow you`,
+        data: { type: "follow_request", userId: viewerId },
+      };
+      createNotification(supabase, target.id, { type: "follow_request", ...payload }).catch(() => {});
+      sendPushToUser(supabase, target.id, payload).catch(() => {});
+    }
+  }
+  return { ok: true, following: false, requested: true };
+}
+
+async function cancelRequest(viewerId, targetId) {
+  await getPool().query("delete from follow_requests where requester_id = $1 and target_id = $2", [viewerId, targetId]);
+  return { ok: true, requested: false };
+}
+
+async function listRequests(ownerId) {
+  const { rows } = await getPool().query(
+    `select u.id,
+            u.raw_user_meta_data->>'display_name' as display_name,
+            u.raw_user_meta_data->>'avatar_url' as avatar_url,
+            up.username
+       from follow_requests r
+       join auth.users u on u.id = r.requester_id
+       left join user_profiles up on up.user_id = u.id
+      where r.target_id = $1
+        and not exists (select 1 from user_blocks b where (b.blocker_id = $1 and b.blocked_id = u.id) or (b.blocker_id = u.id and b.blocked_id = $1))
+      order by r.created_at desc
+      limit ${LIST_LIMIT}`,
+    [ownerId]
+  );
+  return { users: rows.map((r) => ({ id: r.id, name: r.display_name || r.username || "Someone", avatarUrl: r.avatar_url || null, username: r.username || null })) };
+}
+
+async function acceptRequest(supabase, ownerId, requesterId) {
+  const pool = getPool();
+  const del = await pool.query("delete from follow_requests where requester_id = $1 and target_id = $2 returning requester_id", [requesterId, ownerId]);
+  if (del.rows.length === 0) throw httpError(404, "Request not found");
+  if (await isBlocked(ownerId, requesterId)) throw httpError(404, "Request not found");
+  const ins = await pool.query(
+    "insert into follows (follower_id, followed_id) values ($1, $2) on conflict do nothing returning follower_id",
+    [requesterId, ownerId]
+  );
+  if (ins.rows.length > 0) {
+    const me = await readUser(ownerId);
+    if (me) {
+      const payload = {
+        title: "Request accepted",
+        body: `${shortName(me)}${me.username ? ` (@${me.username})` : ""} accepted your follow request`,
+        data: { type: "follow_accepted", userId: ownerId },
+      };
+      createNotification(supabase, requesterId, { type: "follow_accepted", ...payload }).catch(() => {});
+      sendPushToUser(supabase, requesterId, payload).catch(() => {});
+    }
+  }
+  return { ok: true };
+}
+
+async function declineRequest(ownerId, requesterId) {
+  await getPool().query("delete from follow_requests where requester_id = $1 and target_id = $2", [requesterId, ownerId]);
+  return { ok: true };
+}
+
+// Removing a follower is quiet: no notification, no block. They can ask again later.
+async function removeFollower(ownerId, followerId) {
+  await getPool().query("delete from follows where follower_id = $1 and followed_id = $2", [followerId, ownerId]);
+  await getPool().query("delete from follow_activity_grants where owner_id = $1 and follower_id = $2", [ownerId, followerId]);
+  return { ok: true };
+}
+
+async function removeAllFollowers(ownerId) {
+  await getPool().query("delete from follows where followed_id = $1", [ownerId]);
+  await getPool().query("delete from follow_activity_grants where owner_id = $1", [ownerId]);
+  return { ok: true };
+}
+
+// What the app needs to decide on the "your profile is public" card, the Requests tab and the close-profile question.
+async function followState(ownerId) {
+  const enabled = await isV2(ownerId);
+  const { rows } = await getPool().query(
+    `select (u.raw_user_meta_data->>'public_profile') = 'true' as is_public,
+            (u.raw_user_meta_data->>'public_card_seen') = 'true' as card_seen,
+            up.username,
+            (select count(*)::int from follows where followed_id = u.id) as followers
+       from auth.users u left join user_profiles up on up.user_id = u.id
+      where u.id = $1`,
+    [ownerId]
+  );
+  const r = rows[0] || {};
+  let requests = 0;
+  if (enabled) {
+    const q = await getPool().query("select count(*)::int as n from follow_requests where target_id = $1", [ownerId]).catch(() => ({ rows: [{ n: 0 }] }));
+    requests = q.rows[0].n;
+  }
+  return { enabled, hasUsername: !!r.username, username: r.username || null, isPublic: !!r.is_public, cardSeen: !!r.card_seen, followers: r.followers || 0, requests };
 }
 
 // Followers (kind "followers") or the people someone follows (kind "following").
@@ -232,6 +399,10 @@ async function block(viewerId, targetId) {
     "delete from follow_activity_grants where (owner_id = $1 and follower_id = $2) or (owner_id = $2 and follower_id = $1)",
     [viewerId, targetId]
   );
+  await pool.query(
+    "delete from follow_requests where (requester_id = $1 and target_id = $2) or (requester_id = $2 and target_id = $1)",
+    [viewerId, targetId]
+  ).catch(() => {});
   return { ok: true, blocked: true };
 }
 
@@ -348,6 +519,14 @@ function mountFollows(app, { supabase, requireAuth, asyncHandler }) {
       }
     });
 
+  app.get("/follow/state", requireAuth, guard((req) => followState(req.userId)));
+  const v2Only = (fn) => async (req) => { if (!(await isV2(req.userId))) throw httpError(404, "Not found"); return fn(req); };
+  app.delete("/users/:id/follow-request", requireAuth, guard((req) => cancelRequest(req.userId, checkId(req.params.id))));
+  app.get("/me/follow-requests", requireAuth, guard(v2Only((req) => listRequests(req.userId))));
+  app.post("/me/follow-requests/:id/accept", requireAuth, guard(v2Only((req) => acceptRequest(supabase, req.userId, checkId(req.params.id)))));
+  app.delete("/me/follow-requests/:id", requireAuth, guard(v2Only((req) => declineRequest(req.userId, checkId(req.params.id)))));
+  app.delete("/me/followers/:id", requireAuth, guard(v2Only((req) => removeFollower(req.userId, checkId(req.params.id)))));
+  app.delete("/me/followers", requireAuth, guard(v2Only((req) => removeAllFollowers(req.userId))));
   app.post("/follow/by-username", requireAuth, guard((req) => followByUsername(supabase, req.userId, req.body?.username)));
   app.get("/users/:id/profile", requireAuth, guard((req) => getPublicProfile(req.userId, checkId(req.params.id))));
   app.post("/users/:id/follow", requireAuth, guard((req) => follow(supabase, req.userId, checkId(req.params.id))));

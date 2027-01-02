@@ -140,10 +140,11 @@ function mountFriendProfile(app, { supabase, requireAuth, asyncHandler }) {
 
   // Either field can be sent on its own. A public profile needs a @username (that is how people find and recognise it).
   app.post("/profile/privacy", requireAuth, asyncHandler(async (req, res) => {
-    const { hideStats, publicProfile } = req.body || {};
+    const { hideStats, publicProfile, publicCardSeen } = req.body || {};
     if (hideStats !== undefined && typeof hideStats !== "boolean") return res.status(400).json({ error: "hideStats must be true/false" });
     if (publicProfile !== undefined && typeof publicProfile !== "boolean") return res.status(400).json({ error: "publicProfile must be true/false" });
-    if (hideStats === undefined && publicProfile === undefined) return res.status(400).json({ error: "hideStats or publicProfile is required" });
+    if (publicCardSeen !== undefined && publicCardSeen !== true) return res.status(400).json({ error: "publicCardSeen must be true" });
+    if (hideStats === undefined && publicProfile === undefined && publicCardSeen === undefined) return res.status(400).json({ error: "hideStats or publicProfile is required" });
     const pool = getPool();
     if (publicProfile === true) {
       const { rows } = await pool.query("select 1 from user_profiles where user_id = $1 and username is not null and username <> ''", [req.userId]);
@@ -152,6 +153,7 @@ function mountFriendProfile(app, { supabase, requireAuth, asyncHandler }) {
     const patch = {};
     if (hideStats !== undefined) patch.hide_stats_from_friends = hideStats;
     if (publicProfile !== undefined) patch.public_profile = publicProfile;
+    if (publicCardSeen) patch.public_card_seen = true;
     await pool.query(
       `update auth.users
           set raw_user_meta_data = coalesce(raw_user_meta_data, '{}'::jsonb) || $2::jsonb
